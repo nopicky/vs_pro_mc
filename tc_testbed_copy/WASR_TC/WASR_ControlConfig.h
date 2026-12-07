@@ -22,6 +22,25 @@
 //   （宁可前馈给不足、让位置环补一点，也不要靠前馈把电机长期顶在过载区）。
 #define WASR_TC_TORFF_LIM             1000
 
+// ---------------- 在线调参防呆上限（2026-12-04）----------------
+// 背景：bLiveTuning 手动填的参数原来完全不夹，且 60B1（速度前馈）/607A（超前）
+//   两条输出通道也没有限幅。实测 g=2.0 是有效的，但手滑填 10 就会把 10 倍速度
+//   前馈全量下发 —— 这是"防呆"问题，不是"算法"问题。
+// ★ 这些值是**防呆边界**，不是物理边界：正常调参范围远在限内
+//   （实测 g=1.5、Ka≤10、T=1.0），只有误填才会撞到。
+// ★ 越界会被夹住并**回写 Status**，现场能看到输入值自己弹回来 —— 比只记日志直观。
+#define FEED_PARAM_VELFF_GAIN_MAX     2.5    // 速度前馈增益（LMS 内部另有更紧的 [0.5,1.5]）
+#define FEED_PARAM_VELFF_ACC_MS_MAX   30.0   // 速度前馈加速度项 Ka [ms]（注释扫参 3~15）
+#define FEED_PARAM_TORFF_GAIN_MAX     1.5    // 转矩前馈增益（与 FeedConfig.h 注释 0~1.5 一致）
+// 一阶/二阶超前（LeadTimeMs / LeadAccMs2）的上限不在这里：
+//   它们由 CFeedLeadComp 模块自带防呆（见 FeedLeadComp.h 顶部
+//   FEED_LEAD_TIME_MAX_MS / FEED_LEAD_ACC_MS2_MAX），因为那个模块要能单独移植。
+
+// 60B1 输出限幅系数：|速度前馈| ≤ 系数 × 主轴满速对应的指令单位速度
+//   为什么 1.5：凸轮同步段速比=1、加减速段<1，正常前馈不会超过主轴速度本身；
+//   1.5 只留"Ka 加速度项叠加"的余量。超过这个数就不是前馈，是失控。
+#define FEED_VELFF_OUT_LIM_RATIO      1.5
+
 // ---------------- 驱动器监视 (CoE SDO 周期读) ----------------
 // 1 = 周期读两台伺服的惯量比/刚性等级, 驱动侧那台的值写到 Status.Driver_*
 // 只读 (SDO upload) 不磨损驱动器 EEPROM, 也不影响实验流程
@@ -104,7 +123,7 @@
 //   机台真实 -> MASTER_SRC_ENCODER（改这行重编译，Status.MasterSource 回显生效值）
 #define MASTER_SRC_VIRTUAL          0
 #define MASTER_SRC_ENCODER          1
-#define MASTER_SRC                  MASTER_SRC_ENCODER
+#define MASTER_SRC                  MASTER_SRC_VIRTUAL
 
 // 主轴槽位（profile 4 里 Servo9 = VD5E 主轴编码器）
 #define MASTER_SLOT                 9
@@ -116,5 +135,96 @@
 #define MASTER_ENC_COUNTS_PER_REV   8388608.0
 #define MASTER_ENC_MM_PER_REV       237.75
 #define MASTER_ENC_MAX_DELTA_CNT    8388608L
+
+// 主轴"实体虚轴"CSV 起步斜坡（2026-11-28）：
+// 使能瞬间速度指令若从 0 阶跃到满速（280m/min≈1177rpm），驱动器速度环满转矩
+// 硬冲，机械"砰"一声大抖动。这里按固定加速度限速爬坡（T 型曲线，只限加速度
+// 不限 jerk），2000mm/s² → 0→280m/min 约 2.3s；关主轴仍走自然停（已平缓）。
+#define MASTER_RAMP_ACC_MMPS2       2000.0
+
+// ---------------- 虚拟主轴正弦扰动 / 扫频（2026-11-30，频响 + DOB 实验）----------------
+// 目的：给虚拟主轴叠一个正弦速度波动，测「主轴速度波动 → 从轴同步误差」的频响，
+//       直接回答"多少 Hz 的机械波动会让套印跑偏"。
+// ★ 语义别搞混：虚轴加正弦改的是**指令**，测的是从轴「跟踪带宽」；
+//   真正的「抗扰」要在负载侧 CST 轴 60B2 上加转矩，两件事不能互相替代。
+//
+// 接口（借用 SigFreq / SigAmp —— 送纸凸轮实验里这两个原先是回读/闲置）：
+//   SigFreq = 扰动频率 [Hz]
+//             手动模式(SWEEP_ENABLE=0): 用户输入，0 = 关闭
+//             自动扫频(SWEEP_ENABLE=1): 当前频点回读（写进去的值会被序列器覆盖）
+//   SigAmp  = 扰动幅值 [**mm/s 绝对值**]，0 = 关闭
+//   ★ 自动扫频下想"关掉扰动"，改 SigAmp=0，不是改 SigFreq。
+//
+// ★ 为什么幅值是绝对 mm/s 而不是百分比（2026-11-30 改，之前是 %）：
+//   FAE 的对标数据是「100 m/min 用 30%（= 500 mm/s）、260 m/min 用 6%（= 260 mm/s）」，
+//   两个速度档的**绝对量同量级**，百分比却差 5 倍 —— 说明可比的旋钮是绝对速度波动。
+//   反推：260 档若按 30% 走就是 1300 mm/s，0.5 Hz 时相位摆 ±414 mm（35% 凸轮周期），
+//   机械上不可能；100 档若按 6% 走只有 100 mm/s，高频段信噪比不够。
+//   另一个好处：切实验类型时别处残留的 SigAmp（rpm / 指令单位）落在这里只是几个
+//   mm/s，不会被当成 30% 直接甩出去。
+//
+// ⚠ 低频要注意：相位偏移峰值 = A/(2πf)。100 m/min + 500 mm/s 在 0.5 Hz 时
+//   ±159 mm = 13% 凸轮周期（整圈对齐仍成立，但那条正弦会污染单圈 RMS，
+//   评估要按整段平均或频域取该频点分量）。
+#define FEED_DIST_AMP_MAX_MMS       1000.0  // 绝对上限 [mm/s]
+#define FEED_DIST_AMP_MAX_PCT       50.0    // 相对上限 [% 线速度]，两者取小
+                                            // ★ 必须 <100%：A ≥ 线速度会让主轴速度变负，
+                                            //   相位回退 → 解缠按 0 冻结 → 偏差暴涨跳闸
+#define FEED_DIST_FREQ_MAX_HZ       130.0   // 频率上限 [Hz]（表里超出的会被丢弃）
+
+// 自动扫频：0 = 手动定频（SigFreq 是用户输入，运行中随便改，试任意频点用这个）
+//           1 = 按 DistSweepTable.h 的表自动换档，SigFreq 变成「当前频点」回读
+// ★ 2026-12-01 曾改 0：现场要的是"手动扫频 + 齿轮模式"（一个频点一个频点试）。
+// ★ 2026-12-02 改回 1：位置自然回绕（FEED_POS_WRAP_ENABLE=1）之后 607A 不再
+//   48.9m 撞顶，齿轮模式可以一口气把 33 档跑完（每档 30s，一轮约 16.5 min，
+//   总行程 4.29km，607A 跨 2^31 边界约 86 次）。手动定频仍然可用 ——
+//   把 bGearOnly 置 0 走凸轮，或临时把这个宏改回 0 重编译。
+//   开着自动扫频时 SigFreq 每拍被表覆盖写回，手填的频率存不住，别误会"设了没反应"。
+#define FEED_DIST_SWEEP_ENABLE      1
+
+// 每档驻留 [s] —— 选 0 = 固定（与 FAE 一致，好对标）
+//                      1 = 自适应 clamp(PERIODS / f, MIN, MAX)（低频长高频短，总时长省 5 倍）
+#define FEED_DIST_DWELL_MODE        0
+#define FEED_DIST_SWEEP_DWELL_S     30.0    // 固定模式：每个频点 30 s（改 60 就是翻倍）
+#define FEED_DIST_DWELL_PERIODS     20.0    // 自适应模式：每档至少几个激励周期
+#define FEED_DIST_DWELL_MIN_S       5.0     //   下限（也用于 0 Hz 基线档）
+#define FEED_DIST_DWELL_MAX_S       30.0    //   上限
+
+// 频点表最多几档（表在 DistSweepTable.h，表长自动推导，不用改这里）
+#define FEED_DIST_SWEEP_MAX         48
+
+// 扫完最后一档驻留时间后自动撤 bFeedStart（1 = 一次启动跑完一整轮扫频）。
+// 走的是状态机"当前这张纸送完即停"，不会停在半路；下次再启动从第一档（0 Hz）重扫。
+#define FEED_DIST_SWEEP_AUTOSTOP    1
+
+
+// ---------------- 模块耗时统计（2026-11-30，为移植 Linux PLC 做算力评估）----------------
+// 目的：量出实时路径上每个模块的**执行时间**（不是任务周期），判断 1ms 周期够不够。
+// 计时源由挂载层注入 OsQueryTickCount100Ns（TwinCAT SDK，100ns/tick），
+// FeedSequencer 本身不引任何平台 API —— 它要能原样搬到 Linux（那边换成
+// clock_gettime(CLOCK_MONOTONIC) 即可，只替换这一个注入函数）。
+//
+// 分段（2026-12-01 重排，只测可移植算法）：
+//   位置超前+速度前馈计算×4（FeedSequencer 内）/ 转矩前馈换算×4（SpeedTestSequencer 内）/
+//   速度 LMS / 转矩 LMS / LMS 状态处理包装（WASR_TC 内）
+// 不测：凸轮求值 / 相位解缠 / 虚拟主轴 / 状态机 / PDO 输出（PLC 原生已有）。
+// 旁路 A/B：Status.bFeedAlgoDisable=1 时上述算法整段跳过 → 任务页 Cpu 时间
+//   开/关差值 = 算法真实总成本（含缓存效应，是打点之外的第二条独立证据）。
+// 输出：每 PERF_MON_LOG_MS 在 Trace 打一组（min/avg/max，单位 us）
+// 关掉：置 0，宏块不注入 tick 函数 → 打点分支全假，开销 < 10ns/拍
+#define PERF_MON_ENABLE             1
+
+// 汇总输出间隔 [ms]（Trace 一行，别设太小否则刷屏）
+#define PERF_MON_LOG_MS             5000
+
+// 预热拍数：首拍有初始化/缓存冷/分支预测未热，计入会污染 min
+// 125us 周期下 2000 拍 = 250ms
+#define PERF_MON_WARMUP             2000UL
+
+// ★ 测量前提（不满足则数据没意义）：
+//   1) 关掉 LMS 学习（bAutoVelFfGain=0 / bTorFfGain=0）或等它冻结 ——
+//      学习中每圈增益在变，统计的是"变化的工况"，min/avg/max 无法解释；
+//   2) 用 AutoStopCycles 定整数圈，保证每次采集工况一致；
+//   3) Scope/其它 ADS 高频轮询会抢 CPU，测的时候尽量关掉。
 
 #endif // WASR_CONTROLCONFIG_H_

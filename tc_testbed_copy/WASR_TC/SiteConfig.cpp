@@ -50,6 +50,7 @@ const SITE_PROFILE_T g_aSiteProfile[SITE_PROFILE_COUNT] =
         "Local_1Axis_VD5L",
         { SITE_MM_PER_REV_ROLLER, SITE_MM_PER_REV_ROLLER,
           SITE_MM_PER_REV_ROLLER, SITE_MM_PER_REV_ROLLER },
+        { 1.0, 1.0, 1.0, 1.0 },   /* afFfDir：全正转 */
         {
             SITE_SLOT_DRV(1001),
             SITE_SLOT_OFF(1002),
@@ -76,6 +77,7 @@ const SITE_PROFILE_T g_aSiteProfile[SITE_PROFILE_COUNT] =
         "Drag_4Axis_VD3E",
         { SITE_MM_PER_REV_ROLLER, SITE_MM_PER_REV_ROLLER,
           SITE_MM_PER_REV_ROLLER, SITE_MM_PER_REV_ROLLER },
+        { 1.0, 1.0, 1.0, 1.0 },   /* afFfDir：全正转 */
         {
             SITE_SLOT_OFF(1001),
             SITE_SLOT_DRV(1001),
@@ -102,6 +104,8 @@ const SITE_PROFILE_T g_aSiteProfile[SITE_PROFILE_COUNT] =
         "Drag_4Axis_VD5E_23B",
         { SITE_MM_PER_REV_ROLLER, SITE_MM_PER_REV_ROLLER,
           SITE_MM_PER_REV_ROLLER, SITE_MM_PER_REV_ROLLER },
+        /* afFfDir：servo5(轴0)/servo7(轴2) 机械反转 → -1；servo6(轴1)/servo8(轴3) 正转 → +1 */
+        { -1.0, 1.0, -1.0, 1.0 },
         {
             SITE_SLOT_OFF(1001),     // Servo0 = VD5L 不接
             SITE_SLOT_LD(1001),      // Servo1 = VD3E_1 作负载
@@ -128,6 +132,8 @@ const SITE_PROFILE_T g_aSiteProfile[SITE_PROFILE_COUNT] =
         "VD5E_4Axis_Only_23B",
         { SITE_MM_PER_REV_ROLLER, SITE_MM_PER_REV_ROLLER,
           SITE_MM_PER_REV_ROLLER, SITE_MM_PER_REV_ROLLER },
+        /* afFfDir：servo5(轴0)/servo7(轴2) 机械反转 → -1；servo6(轴1)/servo8(轴3) 正转 → +1 */
+        { -1.0, 1.0, -1.0, 1.0 },
         {
             SITE_SLOT_OFF(1001),     // Servo0 = VD5L 不接
             SITE_SLOT_OFF(1002),     // Servo1 = 不接 (无 3E)
@@ -159,6 +165,8 @@ const SITE_PROFILE_T g_aSiteProfile[SITE_PROFILE_COUNT] =
         "VD5E_4Axis_MasterEnc_23B",
         { SITE_MM_PER_REV_ROLLER, SITE_MM_PER_REV_ROLLER,
           SITE_MM_PER_REV_ROLLER, SITE_MM_PER_REV_ROLLER },
+        /* afFfDir：servo5(轴0)/servo7(轴2) 机械反转 → -1；servo6(轴1)/servo8(轴3) 正转 → +1 */
+        { -1.0, 1.0, -1.0, 1.0 },
         {
             SITE_SLOT_OFF(1001),     // Servo0 = VD5L 不接
             SITE_SLOT_OFF(1002),     // Servo1 = 不接 (无 3E)

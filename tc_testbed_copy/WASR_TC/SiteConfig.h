@@ -56,6 +56,12 @@ typedef struct _SITE_PROFILE_T
 {
     const char* pcName;                       /* 形态名 (日志/调试用) */
     double      afMmPerMotorRev[SITE_AXIS_MAX]; /* 各驱动轴: 电机每转的工艺 mm */
+    double      afFfDir[SITE_AXIS_MAX];       /* 各驱动轴前馈方向 (+1 正 / -1 反, 2026-12-07):
+                                                  机械上"电机反转=物料正走"的轴, 驱动器已把
+                                                  位置通道(607A/6064)适配好, 但 60B1/60B2
+                                                  不被反转参数覆盖 → 前馈必须单独取反,
+                                                  否则前馈把电机往反向推(实测偏差 60mm)。
+                                                  ★ 只作用于 60B1/60B2, 不动位置通道。 */
     SITE_SLOT_T aSlot[SITE_SLOT_MAX];         /* 12 个槽位的角色/电机/监视口径 */
 } SITE_PROFILE_T;
 

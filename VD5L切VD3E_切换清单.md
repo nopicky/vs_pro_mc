@@ -259,7 +259,8 @@ VD3E 的 PDO 条目名与 VD5L **完全一致**：RxPDO 8 / TxPDO 10，14 个必
 | `FeedMmToUnit0..3` | `Axis0MmToUnit..` | mm→指令单位 换算，台架 ≈671 |
 | — | **`Axis0Slot..Axis3Slot`**（新增） | **轴 n 现在在哪个槽位**（对拖应为 1/2/3/4） |
 | — | **`bFeedStart`**（新增） | 送纸启动位：1=送纸/续送，0=停止；替代 SigAmp 触发 |
-| `SigAmp` | 送纸实验里不再使用 | 其它实验（波形/扫频/位置环）含义不变 |
+| `SigAmp` | 送纸实验：**主轴正弦扰动幅值 [mm/s 绝对]**（2026-11-30 起，0=关闭；对标值 100m/min→500、260m/min→260） | 其它实验（波形/扫频/位置环）含义不变 |
+| `SigFreq` | 送纸实验：**主轴正弦扰动频率 [Hz]**（0=关闭；只对虚拟主轴有效） | 原来是 camX 回读，2026-11-30 让位；camX 看 `FeedMasterPhase` |
 
 `Driver_Servo_number` 保留（= `Axis0Slot`，兼容旧上位机）。
 

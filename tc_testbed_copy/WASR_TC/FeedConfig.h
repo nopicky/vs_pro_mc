@@ -37,6 +37,24 @@ typedef struct tagFEED_CONFIG_T {
                                    0.0 = 关闭（此时靠 fLeadTimeMs 指令超前，老方案）
                                    调参：0.2 验方向 → 0.5/0.8/1.0 找 Axis*IdealErr 过零点
                                    ★ 与 fLeadTimeMs 二选一，不能同时满量 */
+
+    /* ---- 速度前馈有效系数 a + 位置环增益 Kv（2026-12-07 独立标定，治 θ̂ 污染）----
+       ★ 为什么独立出来：速度 LMS 的 θ̂ 学的是"使 θ̂·g=1 的值"（解不唯一，
+         见《前馈自适应方案设计.md》§4.1），撞上限时 θ̂=1/fGainMax 是假值。
+         转矩 LMS 的残差扣除 (1−a·g)·v/Kv 必须用**真实的 a 和 Kv**，不能借 θ̂，
+         否则撞上限时少扣速度项 ≈4.7mm@1ms/280，被转矩 LMS 误归到 TF → TF 偏高。
+       ★ a 的物理含义：60B1 给 g×v 的速度前馈，实际只兑现 a·g×v，
+         剩下的 (1−a·g) 部分由位置环出。
+       ★ 标定方法：g 固定一个已知值（如 1.5），测同步段残差 e，反解
+         a = (1 − e·Kv/v) / g。1ms/280 实测拟合 a≈0.5、Kv≈248。
+         换任务周期 / 换驱动器 / 换电机都要重标。 */
+    double fVelFfEffA;          /* 速度前馈有效系数 a（0~1，默认 0.5）
+                                   ★ 只用于转矩 LMS 残差扣除，不进 60B1 输出 */
+    double fKvPosLoop;          /* 位置环等效增益 [1/s]（默认 248，1ms 实测）
+                                   ★ 与速度 LMS 内部 fKv(47.8) 是两个东西：
+                                     那个只影响 LMS 收敛速度（慢 5 倍但稳），
+                                     这个是真实物理量、用于残差扣除，必须用实测值——
+                                     错 5 倍残差就错 5 倍（47.8 会算出 24mm 而非 4.7mm）。 */
     double fVelFfAccGainMs;     /* 速度前馈的加速度项系数 ms（方案 B，0=关闭）
                                    前馈量 = 速比·v_master + Ka·a  [mm/s]
                                    纯速度前馈(Ka=0)在加速段只补速度不补加速度，误差累积到
@@ -76,6 +94,29 @@ typedef struct tagFEED_CONFIG_T {
                                    ★ Status.InertiaRatioN > 0 时本项被手填值覆盖；
                                      <=0 时用 SDO 2003:01 自动读回值（常开，2026-11-26） */
 
+    /* ================= 减速段 α 项打折（2026-12-05） =================
+       ★ 为什么需要：摩擦不对称。加速段要克服「惯量 + 摩擦」，减速段摩擦帮
+         着减速，实测需求只相当于「惯量 − 摩擦」。同一增益加速调平了，减速
+         必然过补（实测 Ka1.5/Tor1.16：加速 +0.18 / 减速 −0.20，过补量≈2F）。
+         调增益只是在跷跷板上找平衡点，必须按方向分开给。
+
+       ★ 公式（连续插值，不是符号硬切换 —— 硬切会在 α≈0 处抖）：
+           q     = clamp(−α / FEED_DECEL_REF_MMS2, 0, 1)   // 减速强度 0~1
+           k     = 1 − (1 − fDecelScale) · q               // 1 → fDecelScale
+           α_eff = α · k
+         加速/匀速（α≥0）→ q=0 → k=1，原样不动；
+         同步段（α≈0）  → q=0 → k=1，完全不受影响；
+         减速段（α≈−40000）→ q 饱和 1 → k=fDecelScale。
+       输入用凸轮**解析加速度** afAccAxisMm（不是差分），无噪声、无需滤波/迟滞。
+
+       ★ 只作用于 α 项（Ka 那一项和 60B2 转矩前馈），不作用于 v 项：
+         v 项（速度前馈）在减速段同样是"速度×增益"，和加速段需求对称，不该打折。 */
+    double fDecelScale;         /* 减速段 α 项系数（默认 0.80，范围 0.3~1.0）
+                                   1.0 = 不打折（老行为，减速必过补）
+                                   0.8 = 减速前馈给 8 折（当前机台建议起点）
+                                   扫参：1.0 / 0.85 / 0.7，看「减速段偏差均值≈0」且
+                                        「停等段回退最小」同时满足 */
+
     int    nAutoStopCycles;     /* 自动停圈数（0 = 不限，默认）
                                    跑够 N 个**完整凸轮循环**后自动撤 bFeedStart，停在圈末。
                                    为什么按圈而不是按时间（2026-11-25 现场需求）：
@@ -101,12 +142,66 @@ typedef struct tagFEED_CONFIG_T {
    2.1e9 距 int32 上限留 ~47M counts (≈1100mm @42941 unit/mm), 给四舍五入/前馈留余量 */
 #define FEED_POS_LIMIT_UNIT   2.1e9
 
-/* 跳闸原因回显 (送纸凸轮借用 Status.SigAmp, 该实验本就不用这个变量):
-     0            = 未跳闸 (正常)
-     正的小值     = 跟随偏差超限, 值 = 跳闸瞬间的偏差 [mm]
-     FEED_TRIP_FLAG_POSLIMIT = 绝对位置(607Ah)顶到 int32 上限 → 必须去驱动器侧清零
-   两者量级差 7 个数量级, 现场不会看错 */
-#define FEED_TRIP_FLAG_POSLIMIT   999999.0f
+/* ---- 位置自然回绕 (2026-12-02) ----
+   为什么改：齿轮/凸轮都是位置模式，607Ah 只能从 0 涨到 2.1e9（48.9 m @42941 unit/mm），
+   260 m/min 下 11.3 s 就用完 → 位置超限跳闸锁死。自动扫频 33 档 x 30 s 要 4.29 km，
+   是 int32 空间的 86 倍，靠清零根本跑不完。
+
+   怎么改：607Ah 与 6064h 都当 **模 2^32 回绕算术** 用 —— 两边各自从 +2^31 翻到
+   -2^31，驱动器内部的「目标 − 实际」是 int32 减法，天然回绕，偏差保持连续。
+   本模块侧要配合两件事（缺一不可）：
+     ① PosToLong 不再钳位，按 2^32 取模映射到 int32（本文件 FeedPosWrapToLong）
+     ② 模块自己用的 m_afActPosUnits 必须 unwrap 成单调 double（WASR_TC.cpp），
+        否则一跨边界 actMm 瞬间跳 −10 万 mm，跳闸和 LMS 全废
+   配套关掉的三处保护（回绕后它们只会误动作，见各处 #if 注释）：
+     位置超限跳闸 / AbsPosZeroRun 自动触发 / 扫频驻留的剩余行程截断。
+   真正的兜底仍然是跟随偏差跳闸 (fMaxFollowErrMm)：驱动器若不兼容回绕，
+   偏差会瞬间爆到 4.29e9 量级，一级阈值立刻停 —— 但首次跨边界务必空载验证。
+
+   ★ 置 0 = 退回老行为（钳位 ±2.1e9 + 位置超限跳闸 + 自动清零），现场可一键还原。
+   ★ 换驱动器/换固件后要重新验证 60F4 在边界处是否连续（判据见报告）。 */
+#define FEED_POS_WRAP_ENABLE   1
+
+/* ---- 减速段 α 项打折的归一化参考加速度 [mm/s²]（2026-12-05）----
+   含义：|α| 达到它就算"减速段主体"，α 项折到 fDecelScale 满折；
+         α 从 0 到它之间线性过渡（所以同步段 α≈0 完全不受影响，无切换抖动）。
+   为什么取 10000：与 TorFfAdapt 的加减速段门槛 fAccMinMmS2 一致 —— 两者
+     用同一个"这是加减速段不是同步段"的物理判据，现场好解释。
+   机台实测：加速段 α ≈ +39000、同步段 |α| < 2000、减速段 α ≈ −39000。 */
+#define FEED_DECEL_REF_MMS2    10000.0
+
+/* 目标位置 [指令单位] → int32。
+   回绕模式：四舍五入后取低 32 位 = 模 2^32 回绕，按 int32 解读即 [-2^31, 2^31)。
+   ★ 写法和 PLC 侧 CServo::setDevicePos 完全一致（(uint32_t)(int64_t)dPos），
+     方便两边对照；不需要显式 fmod/取整再取模那套。
+     先四舍五入再截断，避免在 2^31 边界因凑整差 1 个 unit 导致目标抖动。
+   非回绕模式：老行为，钳位到 ±FEED_POS_LIMIT_UNIT。
+   ★ WASR_TC.cpp 的 PosToLong 与 SpeedTestSequencer 共用这一实现点。 */
+static inline long FeedPosWrapToLong(double pos)
+{
+    const long long q = (long long)((pos >= 0.0) ? (pos + 0.5) : (pos - 0.5));
+#if (FEED_POS_WRAP_ENABLE != 0)
+    /* 先截成 32 位无符号（模 2^32），再按 int32 解读（保留位模式）。
+       中间那步 (int) 不能省：万一将来在 long=64bit 的平台(Linux x64)编译，
+       直接 (long) 会得到 0~4.29e9 的正数，而不是 [-2^31, 2^31)。 */
+    return (long)(int)(unsigned int)q;
+#else
+    {
+        double p = (double)q;
+        if (p >  FEED_POS_LIMIT_UNIT) { p =  FEED_POS_LIMIT_UNIT; }
+        if (p < -FEED_POS_LIMIT_UNIT) { p = -FEED_POS_LIMIT_UNIT; }
+        return (long)p;
+    }
+#endif
+}
+
+/* 跳闸信息不再借用 Status.SigAmp（2026-11-30：SigAmp 已改为主轴扰动幅值输入）：
+   - 是否跳闸 / 级别 → Status.FeedErrAlarm (0/1/2)
+   - 本次启动最大 |跟随偏差| [mm] → Status.FeedMaxFollowErr
+   - 是否已停送 → Status.bFeedStart 自己掉 0
+   原先用 999999 当"位置顶上限"标志的做法一并删除：位置超限同样是
+   FeedErrAlarm=2 + bFeedStart 掉 0，靠 FeedMaxFollowErr 的量级（上千 mm）
+   与普通偏差跳闸（几十 mm）区分。 */
 
 /* 全局工艺参数实例
    取值范围：见各字段注释

@@ -3,6 +3,11 @@
 
 #include "FeedConfig.h"
 #include "CamProfile.h"
+#include "FeedLeadComp.h"   /* 位置超前补偿模块（607A 通道） */
+#include "VelFfAdapt.h"     /* CVelFfCalc：速度前馈标称值计算（60B1 通道） */
+#include "PerfHist.h"       /* p99.9 直方图（2026-12-02：max 被抢占污染，改看 p99.9） */
+
+class CFeedILC;             /* 前向声明：ILC 修正表（2026-12-02），cpp 里才 include */
 
 /* 送纸工艺状态（复刻 FAE 状态机 Num 0~6，启动逻辑对齐 FAE 工程02） */
 typedef enum tagFEED_STATE_E {
@@ -17,6 +22,7 @@ typedef enum tagFEED_STATE_E {
 typedef struct tagFEED_MONITOR_T {
     int    nState;          /* 当前状态 FEED_STATE_E */
     double fMasterPhase;    /* 主轴相位 mm */
+    double fMasterVelMmS;   /* 主轴实际速度 mm/s（相位差分，含限速钳位；扫频录波形用） */
     double fCamX;           /* 凸轮内部相位 mm（主轴相位 - 启动原点） */
     double afCmdPosMm[4];   /* 4 轴位置指令 mm（含超前补偿） */
     double afFollowErr[4];  /* 4 轴跟随偏差 mm（指令-实际，对齐 FAE 习惯扣除启动相位补偿） */
@@ -29,6 +35,28 @@ typedef struct tagFEED_MONITOR_T {
                                   这一层不碰 J / T_rated：换电机不用懂这条链。
                                   （T_ff = J_total × a × 2π / 每转mm，见 SpeedTestSequencer） */
 } FEED_MONITOR_T;
+
+/* ---- 分段耗时统计（2026-11-30，为移植 Linux PLC 评估算力）----
+   为什么用"注入 tick 函数"而不是直接调平台 API：
+   CamProfile / FeedSequencer 一直被要求「纯算法、零硬件依赖、可原样移植」，
+   这里一旦 include 平台头文件就废了。所以计时源由挂载层注入
+   （TwinCAT 下是 OsQueryTickCount100Ns，Linux 下换成 clock_gettime 即可），
+   本类只做减法和累加。传 NULL = 完全关闭，每拍只多一个判空分支。
+
+   ★ 2026-12-01 槽位重排：只测「可移植算法」，PLC 原生已有的部分
+     （相位解缠、凸轮求值、虚拟主轴）不再打点 —— 移植时那些不用我们的代码。 */
+typedef unsigned long long (*PFN_FEED_PERF_TICK)();
+
+#define FEED_PERF_FFCALC    0   /* 前馈计算 x4：CFeedLeadComp + CVelFfCalc                                   （不含凸轮求值 —— 那是 PLC 原生能力） */
+#define FEED_PERF_SLOT_CNT  1
+
+typedef struct tagFEED_PERF_T {
+    unsigned long long nMin;    /* 最小值 [tick] */
+    unsigned long long nMax;    /* 最大值 [tick]（会被 1 ms 抢占污染，只做参考） */
+    unsigned long long nSum;    /* 累计值 [tick] */
+    unsigned int       nCount;  /* 样本拍数 */
+    unsigned int       nHist[PERF_HIST_N];  /* p99.9 用的对数直方图（PerfHist.h） */
+} FEED_PERF_T;
 
 /* 送纸工艺状态机：只依赖主轴相位输入（虚拟主轴 / 现场编码器均可）与 CCamFeeder，
    不碰 PDO —— 换主轴来源不动这一层 */
@@ -51,7 +79,8 @@ public:
            fVelFfAccGainMs   —— 速度前馈加速度项 Ka（方案 B）
          fVelFfGain / fMaxFollowErrMm 由挂载层直接读 g_cfgFeed，不进快照，不用刷。
        ★ 凸轮几何参数与 fStartPhaseComp 只能走 init，这里不碰。 */
-    void setLiveTuning(double fLeadTimeMs, double fLeadAccMs2, double fVelFfAccGainMs);
+    void setLiveTuning(double fLeadTimeMs, double fLeadAccMs2, double fVelFfAccGainMs,
+                       double fDecelScale);
 
     /* 每周期（125us）：推进状态机，输出 4 轴位置指令 mm
        fMasterPhase：主轴相位 mm。**无界累加值或 [0,周长) 的编码器值都可以**，
@@ -74,14 +103,39 @@ public:
        混在一起以后加参数容易把语义搞乱。 */
     void setAutoStopCycles(int n) { m_cfg.nAutoStopCycles = n; }
 
+    /* ---- 分段耗时统计（2026-11-30）----
+       setPerfTick：注入计时源；传 NULL 关闭打点（零开销路径）
+       getPerf    ：取某一段的 min/max/sum/count（tick 为单位，挂载层换算 us）
+       resetPerf  ：清零全部统计（不需要重新 init，随时可重置重新采样） */
+    void setPerfTick(PFN_FEED_PERF_TICK pfn) { m_pfnPerfTick = pfn; }
+    void getPerf(int nSlot, FEED_PERF_T* pOut) const;
+    void resetPerf(void);
+
+    /* 算法旁路（2026-12-01，任务总时间 A/B 测量用）：
+       true = 位置超前 / 速度前馈 / 加速度上报全部不计算、输出 0（纯凸轮）。
+       对应 Status.bFeedAlgoDisable，由挂载层每拍刷进来。 */
+    void setAlgoDisabled(bool bDisabled) { m_bAlgoDisabled = bDisabled; }
+
+    /* ---- ILC 迭代学习补偿接入（2026-12-02）----
+       getMaxCamLen：暴露凸轮总长（CAM_RUN 结束判据），给 ILC 当相位周期 init 用。
+       setIlc      ：注入 ILC 表（compensationHook 每拍查它）。传 NULL = 不用 ILC。
+       单向依赖：本类只经 getCorrectionMm() 查表，不认识 ILC 内部。 */
+    double getMaxCamLen() const { return m_fMaxCamLen; }
+    void   setIlc(const CFeedILC* pIlc) { m_pIlc = pIlc; }
+
 private:
     /* 补偿钩子：v1 恒 0；后续 DOB/AI 补偿在此叠加到位置指令，不动状态机 */
     double compensationHook(int nAxisIdx) const;
+
+    /* 累加一段耗时（nMin/nMax/nSum/nCount） */
+    void perfAccum(int nSlot, unsigned long long nTick);
 
     CCamFeeder    m_aFeeder[4];     /* 4 轴凸轮 */
     FEED_CONFIG_T m_cfg;            /* 参数快照（init 时拷贝） */
     int           m_nAxisCount;     /* 启用轴数（init 快照，1~4） */
     double        m_fMaxCamLen;     /* 启用轴中最大凸轮总长 mm（CAM_RUN 结束判据） */
+    const CFeedILC* m_pIlc;         /* ILC 修正表（注入，NULL=不用；2026-12-02） */
+    double        m_fCamXCur;       /* 当前凸轮相位 mm（tick 里存，compensationHook 查 ILC 用） */
     double        m_afPosBase[4];   /* 各轴工艺位移基准 mm：每次循环结束累加（送纸辊单向连续，指令不跳变） */
     FEED_MONITOR_T m_mon;           /* 监视量 */
     FEED_STATE_E  m_eState;         /* 当前状态 */
@@ -93,6 +147,12 @@ private:
     bool          m_bPrevValid;     /* 上一拍相位有效标志（init 后首拍不差分） */
     double        m_fPhaseUnwrapped;/* 解缠后的内部主轴相位 mm（单调累加，下游统一用它） */
     int           m_nDoneCycles;    /* 本次启动已完成的完整凸轮圈数（自动停用，见 getDoneCycles） */
+    /* ---- 分段耗时统计（2026-11-30）---- */
+    PFN_FEED_PERF_TICK m_pfnPerfTick;              /* 计时源（NULL = 不打点） */
+    FEED_PERF_T        m_aPerf[FEED_PERF_SLOT_CNT]; /* 前馈计算段的累加器 */
+    /* ---- 补偿模块（2026-12-01 抽取：可移植补偿包，零硬件依赖） ---- */
+    CFeedLeadComp   m_leadComp;     /* 位置超前补偿（含在线调参斜坡状态） */
+    bool            m_bAlgoDisabled;/* 算法旁路（任务总时间 A/B 测量用） */
 };
 
 #endif /* FEED_SEQUENCER_H__20261117 */

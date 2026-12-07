@@ -401,19 +401,18 @@
 		<System>
 			<Settings MaxCpus="20" NonWinCpus="1" PCoreAffinity="4095" ECoreAffinity="1044480">
 				<Cpu CpuId="19" BaseTime="1250"/>
-				<IoIdleTask CycleTime="1250"/>
 			</Settings>
 			<Tasks>
-				<Task Id="2" Priority="1" CycleTime="1250" AmsPort="350" AdtTasks="true">
+				<Task Id="2" Priority="1" CycleTime="10000" AmsPort="350" AdtTasks="true">
 					<Name>WASR_Task</Name>
 				</Task>
 			</Tasks>
 		</System>
 		<Cpp>
 			<Project GUID="{049664A0-8452-41E5-A966-0529CE74E06E}" Name="WASR_TC" PrjFilePath="WASR_TC\WASR_TC.vcxproj" TmcFilePath="WASR_TC\WASR_TC.tmc">
-				<Instance Id="#x01010010" KeepUnrestoredLinks="2" AutoReloadTmc="true" ClassFactoryId="C++ Module Vendor|WASR_TC|0.0.0.7">
+				<Instance Id="#x01010010" KeepUnrestoredLinks="2" AutoReloadTmc="true" ClassFactoryId="C++ Module Vendor|WASR_TC|0.0.0.8">
 					<Name>WASR_TC_Obj1 (WASR_TC)</Name>
-					<TmcDesc GUID="{ACD873DF-2063-4B77-9A90-AF0ED06810F6}" ClassFactoryId="C++ Module Vendor|WASR_TC|0.0.0.7">
+					<TmcDesc GUID="{ACD873DF-2063-4B77-9A90-AF0ED06810F6}" ClassFactoryId="C++ Module Vendor|WASR_TC|0.0.0.8">
 						<Name>WASR_TC</Name>
 						<CLSID ClassFactory="WASR_TC">{ACD873DF-2063-4B77-9A90-AF0ED06810F6}</CLSID>
 						<Licenses>
@@ -429,7 +428,7 @@
 									<OTCID>#x02010020</OTCID>
 								</ManualConfig>
 								<Priority>1</Priority>
-								<CycleTime>125000</CycleTime>
+								<CycleTime>1000000</CycleTime>
 							</Context>
 						</Contexts>
 						<Interfaces>
@@ -696,7 +695,7 @@
 								<Name>Status</Name>
 								<Comment><![CDATA[状态]]></Comment>
 								<ContextId>1</ContextId>
-								<ByteSize>288</ByteSize>
+								<ByteSize>323</ByteSize>
 								<Symbol CreateSymbol="true">
 									<Name>Enable</Name>
 									<BitSize>8</BitSize>
@@ -756,14 +755,14 @@
 								</Symbol>
 								<Symbol CreateSymbol="true">
 									<Name>SigFreq</Name>
-									<Comment TxtId=""><![CDATA[扰动频率]]></Comment>
+									<Comment TxtId=""><![CDATA[扰动频率 [Hz]: 送纸凸轮 = 虚拟主轴正弦扰动频率 (0=关闭, 仅虚拟主轴有效); 扫频类实验为当前频点回读]]></Comment>
 									<BitSize>32</BitSize>
 									<BaseType GUID="{18071995-0000-0000-0000-00000000000D}">REAL</BaseType>
 									<BitOffs>112</BitOffs>
 								</Symbol>
 								<Symbol>
 									<Name>SigAmp</Name>
-									<Comment TxtId=""><![CDATA[扰动幅值: 速度波形 [rpm], 位置波形 [指令单位], 负载扫描回读 [% 负载额定], 只读]]></Comment>
+									<Comment TxtId=""><![CDATA[扰动幅值: 速度波形 [rpm], 位置波形 [指令单位], 送纸凸轮 [mm/s 绝对] (0=关闭), 负载扫描为回读 [% 负载额定]]]></Comment>
 									<BitSize>32</BitSize>
 									<BaseType GUID="{18071995-0000-0000-0000-00000000000D}">REAL</BaseType>
 									<BitOffs>144</BitOffs>
@@ -1103,7 +1102,7 @@
 								</Symbol>
 								<Symbol CreateSymbol="true">
 									<Name>MaxFollowErrMm</Name>
-									<Comment TxtId=""><![CDATA[跟随偏差跳闸阈值 [mm], 0=关闭保护]]></Comment>
+									<Comment TxtId=""><![CDATA[跟随偏差一级阈值 [mm]: >0 无条件生效(不需要 bLiveTuning); =0 用编译默认50。虚拟主轴下超阈值会冻结主轴, 扫频时请写大(如500)]]></Comment>
 									<BitSize>32</BitSize>
 									<BaseType GUID="{18071995-0000-0000-0000-00000000000D}">REAL</BaseType>
 									<BitOffs>1680</BitOffs>
@@ -1282,6 +1281,97 @@
 									<BitSize>32</BitSize>
 									<BaseType GUID="{18071995-0000-0000-0000-00000000000D}">REAL</BaseType>
 									<BitOffs>2272</BitOffs>
+								</Symbol>
+								<Symbol CreateSymbol="true">
+									<Name>Axis0IdealErrMm</Name>
+									<Comment TxtId=""><![CDATA[轴0 理想偏差 [mm](理想-实际), 评价超前/前馈效果用这个]]></Comment>
+									<BitSize>32</BitSize>
+									<BaseType GUID="{18071995-0000-0000-0000-00000000000D}">REAL</BaseType>
+									<BitOffs>2304</BitOffs>
+								</Symbol>
+								<Symbol CreateSymbol="true">
+									<Name>Axis1IdealErrMm</Name>
+									<Comment TxtId=""><![CDATA[轴1 理想偏差 [mm](理想-实际)]]></Comment>
+									<BitSize>32</BitSize>
+									<BaseType GUID="{18071995-0000-0000-0000-00000000000D}">REAL</BaseType>
+									<BitOffs>2336</BitOffs>
+								</Symbol>
+								<Symbol CreateSymbol="true">
+									<Name>Axis2IdealErrMm</Name>
+									<Comment TxtId=""><![CDATA[轴2 理想偏差 [mm](理想-实际)]]></Comment>
+									<BitSize>32</BitSize>
+									<BaseType GUID="{18071995-0000-0000-0000-00000000000D}">REAL</BaseType>
+									<BitOffs>2368</BitOffs>
+								</Symbol>
+								<Symbol CreateSymbol="true">
+									<Name>Axis3IdealErrMm</Name>
+									<Comment TxtId=""><![CDATA[轴3 理想偏差 [mm](理想-实际)]]></Comment>
+									<BitSize>32</BitSize>
+									<BaseType GUID="{18071995-0000-0000-0000-00000000000D}">REAL</BaseType>
+									<BitOffs>2400</BitOffs>
+								</Symbol>
+								<Symbol CreateSymbol="true">
+									<Name>FeedMasterVelMmS</Name>
+									<Comment TxtId=""><![CDATA[主轴实际速度 mm/s(相位差分,凸轮/齿轮通用), 只读]]></Comment>
+									<BitSize>32</BitSize>
+									<BaseType GUID="{18071995-0000-0000-0000-00000000000D}">REAL</BaseType>
+									<BitOffs>2432</BitOffs>
+								</Symbol>
+								<Symbol CreateSymbol="true">
+									<Name>bFeedAlgoDisable</Name>
+									<Comment TxtId=""><![CDATA[算法旁路: 0=正常(默认), 1=超前/速度前馈/转矩前馈/LMS 全关(纯凸轮), 任务总时间 A/B 测量用]]></Comment>
+									<BitSize>8</BitSize>
+									<BaseType GUID="{18071995-0000-0000-0000-000000000002}">USINT</BaseType>
+									<BitOffs>2464</BitOffs>
+								</Symbol>
+								<Symbol CreateSymbol="true">
+									<Name>bGearOnly</Name>
+									<Comment TxtId=""><![CDATA[1=电子齿轮(4轴速比1跟主轴相位,全程匀速,扫频用), 0=凸轮模式]]></Comment>
+									<BitSize>8</BitSize>
+									<BaseType GUID="{18071995-0000-0000-0000-000000000002}">USINT</BaseType>
+									<BitOffs>2472</BitOffs>
+								</Symbol>
+								<Symbol CreateSymbol="true">
+									<Name>bMasterDrive</Name>
+									<Comment TxtId=""><![CDATA[1=主轴驱动(实体虚轴,CSV按SigOffset转), 0=主轴只读(生产模式)]]></Comment>
+									<BitSize>8</BitSize>
+									<BaseType GUID="{18071995-0000-0000-0000-000000000002}">USINT</BaseType>
+									<BitOffs>2480</BitOffs>
+								</Symbol>
+								<Symbol CreateSymbol="true">
+									<Name>bFeedIlcEnable</Name>
+									<Comment TxtId=""><![CDATA[1=ILC迭代学习补偿开(边学边用), 0=关]]></Comment>
+									<BitSize>8</BitSize>
+									<BaseType GUID="{18071995-0000-0000-0000-000000000002}">USINT</BaseType>
+									<BitOffs>2488</BitOffs>
+								</Symbol>
+								<Symbol CreateSymbol="true">
+									<Name>FeedIlcMaxCorrMm</Name>
+									<Comment TxtId=""><![CDATA[ILC表里最大修正量 mm, 只读]]></Comment>
+									<BitSize>32</BitSize>
+									<BaseType GUID="{18071995-0000-0000-0000-00000000000D}">REAL</BaseType>
+									<BitOffs>2496</BitOffs>
+								</Symbol>
+								<Symbol CreateSymbol="true">
+									<Name>DecelScale</Name>
+									<Comment TxtId=""><![CDATA[减速段α项折扣 0.3~1.0(1=不打折), 需 bLiveTuning=1; 只作用Ka项与60B2, v项不打折]]></Comment>
+									<BitSize>32</BitSize>
+									<BaseType GUID="{18071995-0000-0000-0000-00000000000D}">REAL</BaseType>
+									<BitOffs>2528</BitOffs>
+								</Symbol>
+								<Symbol CreateSymbol="true">
+									<Name>FeedIlcCycles</Name>
+									<Comment TxtId=""><![CDATA[ILC已学习圈数, 只读]]></Comment>
+									<BitSize>16</BitSize>
+									<BaseType GUID="{18071995-0000-0000-0000-000000000005}">UINT</BaseType>
+									<BitOffs>2560</BitOffs>
+								</Symbol>
+								<Symbol CreateSymbol="true">
+									<Name>FeedIlcState</Name>
+									<Comment TxtId=""><![CDATA[ILC状态 0=未使能 1=学习中 2=已收敛冻结, 只读]]></Comment>
+									<BitSize>8</BitSize>
+									<BaseType GUID="{18071995-0000-0000-0000-000000000002}">USINT</BaseType>
+									<BitOffs>2576</BitOffs>
 								</Symbol>
 							</DataArea>
 						</DataAreas>
@@ -2757,10 +2847,10 @@
 						<CoeProfile ProfileNo="402"/>
 					</EtherCAT>
 				</Box>
-				<Box Id="3" Disabled="true" BoxType="9099" BoxFlags="#x00000020">
+				<Box Id="3" BoxType="9099" BoxFlags="#x00000020">
 					<Name>维控VD5L</Name>
 					<ImageId>1001</ImageId>
-					<EtherCAT EtherCatAddr="1001" SlaveType="2" AdsServerAddress="000000000000e903" PdiType="#x0e80" EtherCatAddrFixed="true" MboxDataLinkLayer="true" StateMBoxPolling="true" CycleMBoxPollingTime="0" CoeType="15" VendorId="#x00000eff" ProductCode="#x0d510001" RevisionNo="#x00000066" InfoDataAddr="true" InfoDataSoeDS401="true" InfoDataDcTimes="true" TimeoutStateChange1="2000" TimeoutStateChange2="9000" TimeoutMailbox2="2000" PortPhys="17" MaxSlotCount="256" MaxSlotGroupCount="1" SlotPdoIncrement="1" SlotIndexIncrement="16" Type="Wecon VD5 EtherCAT Servo V1.02" Desc="Wecon VD5 EtherCAT Servo V1.02" PortABoxInfo="#x01000004">
+					<EtherCAT EtherCatAddr="1001" SlaveType="2" AdsServerAddress="000000000000e903" PdiType="#x0e80" EtherCatAddrFixed="true" MboxDataLinkLayer="true" StateMBoxPolling="true" CycleMBoxPollingTime="0" CoeType="15" VendorId="#x00000eff" ProductCode="#x0d510001" RevisionNo="#x00000066" InfoDataAddr="true" InfoDataSoeDS401="true" InfoDataDcTimes="true" TimeoutStateChange1="2000" TimeoutStateChange2="9000" TimeoutMailbox2="2000" PortPhys="17" MaxSlotCount="256" MaxSlotGroupCount="1" SlotPdoIncrement="1" SlotIndexIncrement="16" Type="Wecon VD5 EtherCAT Servo V1.02" Desc="Wecon VD5 EtherCAT Servo V1.02" PortABoxInfo="#x00ffffff">
 						<SyncMan>001080002600010001000000240000018000001026010000</SyncMan>
 						<SyncMan>801080002200010002000000240000018000801022010000</SyncMan>
 						<SyncMan>00111b006400010003000000000000000900001164010000</SyncMan>
@@ -3264,10 +3354,10 @@
 						<CoeProfile ProfileNo="402"/>
 					</EtherCAT>
 				</Box>
-				<Box Id="8" BoxType="9099" BoxFlags="#x00000020">
+				<Box Id="8" Disabled="true" BoxType="9099" BoxFlags="#x00000020">
 					<Name>VD5E_1</Name>
 					<ImageId>1001</ImageId>
-					<EtherCAT SlaveType="2" PdiType="#x0e80" MboxDataLinkLayer="true" StateMBoxPolling="true" CycleMBoxPollingTime="0" CoeType="15" VendorId="#x00000eff" ProductCode="#x0d510001" RevisionNo="#x00000067" InfoDataAddr="true" InfoDataSoeDS401="true" InfoDataDcTimes="true" TimeoutStateChange1="2000" TimeoutStateChange2="9000" TimeoutMailbox2="2000" PortPhys="17" MaxSlotCount="256" MaxSlotGroupCount="1" SlotPdoIncrement="1" SlotIndexIncrement="16" Type="Wecon VD5 EtherCAT Servo V1.03" Desc="Wecon VD5 EtherCAT Servo V1.03" PortABoxInfo="#x00ffffff">
+					<EtherCAT SlaveType="2" PdiType="#x0e80" MboxDataLinkLayer="true" StateMBoxPolling="true" CycleMBoxPollingTime="0" CoeType="15" VendorId="#x00000eff" ProductCode="#x0d510001" RevisionNo="#x00000067" InfoDataAddr="true" InfoDataSoeDS401="true" InfoDataDcTimes="true" TimeoutStateChange1="2000" TimeoutStateChange2="9000" TimeoutMailbox2="2000" PortPhys="17" MaxSlotCount="256" MaxSlotGroupCount="1" SlotPdoIncrement="1" SlotIndexIncrement="16" Type="Wecon VD5 EtherCAT Servo V1.03" Desc="Wecon VD5 EtherCAT Servo V1.03" PortABoxInfo="#x01000002">
 						<SyncMan>001080002600010001000000240000018000001026010000</SyncMan>
 						<SyncMan>801080002200010002000000240000018000801022010000</SyncMan>
 						<SyncMan>00111d006400010003000000000000000900001164010000</SyncMan>
@@ -3400,7 +3490,7 @@
 						<CoeProfile ProfileNo="402"/>
 					</EtherCAT>
 				</Box>
-				<Box Id="9" BoxType="9099" BoxFlags="#x00000020">
+				<Box Id="9" Disabled="true" BoxType="9099" BoxFlags="#x00000020">
 					<Name>VD5E_2</Name>
 					<ImageId>1001</ImageId>
 					<EtherCAT SlaveType="2" PdiType="#x0e80" MboxDataLinkLayer="true" StateMBoxPolling="true" CycleMBoxPollingTime="0" CoeType="15" VendorId="#x00000eff" ProductCode="#x0d510001" RevisionNo="#x00000067" InfoDataAddr="true" InfoDataSoeDS401="true" InfoDataDcTimes="true" TimeoutStateChange1="2000" TimeoutStateChange2="9000" TimeoutMailbox2="2000" PortPhys="17" MaxSlotCount="256" MaxSlotGroupCount="1" SlotPdoIncrement="1" SlotIndexIncrement="16" Type="Wecon VD5 EtherCAT Servo V1.03" Desc="Wecon VD5 EtherCAT Servo V1.03" PortABoxInfo="#x01000008">
@@ -3536,7 +3626,7 @@
 						<CoeProfile ProfileNo="402"/>
 					</EtherCAT>
 				</Box>
-				<Box Id="10" BoxType="9099" BoxFlags="#x00000020">
+				<Box Id="10" Disabled="true" BoxType="9099" BoxFlags="#x00000020">
 					<Name>VD5E_3</Name>
 					<ImageId>1001</ImageId>
 					<EtherCAT SlaveType="2" PdiType="#x0e80" MboxDataLinkLayer="true" StateMBoxPolling="true" CycleMBoxPollingTime="0" CoeType="15" VendorId="#x00000eff" ProductCode="#x0d510001" RevisionNo="#x00000067" InfoDataAddr="true" InfoDataSoeDS401="true" InfoDataDcTimes="true" TimeoutStateChange1="2000" TimeoutStateChange2="9000" TimeoutMailbox2="2000" PortPhys="17" MaxSlotCount="256" MaxSlotGroupCount="1" SlotPdoIncrement="1" SlotIndexIncrement="16" Type="Wecon VD5 EtherCAT Servo V1.03" Desc="Wecon VD5 EtherCAT Servo V1.03" PortABoxInfo="#x01000009">
@@ -3672,7 +3762,7 @@
 						<CoeProfile ProfileNo="402"/>
 					</EtherCAT>
 				</Box>
-				<Box Id="11" BoxType="9099" BoxFlags="#x00000020">
+				<Box Id="11" Disabled="true" BoxType="9099" BoxFlags="#x00000020">
 					<Name>VD5E_4</Name>
 					<ImageId>1001</ImageId>
 					<EtherCAT SlaveType="2" PdiType="#x0e80" MboxDataLinkLayer="true" StateMBoxPolling="true" CycleMBoxPollingTime="0" CoeType="15" VendorId="#x00000eff" ProductCode="#x0d510001" RevisionNo="#x00000067" InfoDataAddr="true" InfoDataSoeDS401="true" InfoDataDcTimes="true" TimeoutStateChange1="2000" TimeoutStateChange2="9000" TimeoutMailbox2="2000" PortPhys="17" MaxSlotCount="256" MaxSlotGroupCount="1" SlotPdoIncrement="1" SlotIndexIncrement="16" Type="Wecon VD5 EtherCAT Servo V1.03" Desc="Wecon VD5 EtherCAT Servo V1.03" PortABoxInfo="#x0100000a">
@@ -3808,7 +3898,7 @@
 						<CoeProfile ProfileNo="402"/>
 					</EtherCAT>
 				</Box>
-				<Box Id="12" BoxType="9099" BoxFlags="#x00000020">
+				<Box Id="12" Disabled="true" BoxType="9099" BoxFlags="#x00000020">
 					<Name>VD5E_5</Name>
 					<ImageId>1001</ImageId>
 					<EtherCAT SlaveType="2" PdiType="#x0e80" MboxDataLinkLayer="true" StateMBoxPolling="true" CycleMBoxPollingTime="0" CoeType="15" VendorId="#x00000eff" ProductCode="#x0d510001" RevisionNo="#x00000067" InfoDataAddr="true" InfoDataSoeDS401="true" InfoDataDcTimes="true" TimeoutStateChange1="2000" TimeoutStateChange2="9000" TimeoutMailbox2="2000" PortPhys="17" MaxSlotCount="256" MaxSlotGroupCount="1" SlotPdoIncrement="1" SlotIndexIncrement="16" Type="Wecon VD5 EtherCAT Servo V1.03" Desc="Wecon VD5 EtherCAT Servo V1.03" PortABoxInfo="#x0100000b">

@@ -124,6 +124,7 @@
     <ClCompile Include="VelFfAdapt.cpp" />
     <ClCompile Include="MasterEnc.cpp" />
     <ClCompile Include="TorFfAdapt.cpp" />
+    <ClCompile Include="FeedILC.cpp" />
     <ClCompile Include="MotorSpec.cpp" />
     <ClCompile Include="SiteConfig.cpp" />
     <ClCompile Include="CoeSdo.cpp" />
@@ -150,6 +151,7 @@
     <ClInclude Include="VelFfAdapt.h" />
     <ClInclude Include="MasterEnc.h" />
     <ClInclude Include="TorFfAdapt.h" />
+    <ClInclude Include="FeedILC.h" />
     <ClInclude Include="LoadProfiler.h" />
     <ClInclude Include="VirtualMaster.h" />
     <ClInclude Include="CoeSdo.h" />

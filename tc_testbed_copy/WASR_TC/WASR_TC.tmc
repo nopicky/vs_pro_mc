@@ -647,12 +647,12 @@
           </Symbol>
           <Symbol CreateSymbol="true">
             <Name>SigFreq</Name>
-            <Comment TxtId=""><![CDATA[扰动频率]]></Comment>
+            <Comment TxtId=""><![CDATA[扰动频率 [Hz]: 送纸凸轮 = 虚拟主轴正弦扰动频率 (0=关闭, 仅虚拟主轴有效); 扫频类实验为当前频点回读]]></Comment>
             <BaseType GUID="{18071995-0000-0000-0000-00000000000d}">REAL</BaseType>
           </Symbol>
           <Symbol>
             <Name>SigAmp</Name>
-            <Comment TxtId=""><![CDATA[扰动幅值: 速度波形 [rpm], 位置波形 [指令单位], 负载扫描回读 [% 负载额定], 只读]]></Comment>
+            <Comment TxtId=""><![CDATA[扰动幅值: 速度波形 [rpm], 位置波形 [指令单位], 送纸凸轮 [mm/s 绝对] (0=关闭), 负载扫描为回读 [% 负载额定]]]></Comment>
             <BaseType GUID="{18071995-0000-0000-0000-00000000000d}">REAL</BaseType>
           </Symbol>
           <Symbol CreateSymbol="true">
@@ -900,7 +900,7 @@
           </Symbol>
           <Symbol CreateSymbol="true">
             <Name>MaxFollowErrMm</Name>
-            <Comment TxtId=""><![CDATA[跟随偏差跳闸阈值 [mm], 0=关闭保护]]></Comment>
+            <Comment TxtId=""><![CDATA[跟随偏差一级阈值 [mm]: >0 无条件生效(不需要 bLiveTuning); =0 用编译默认50。虚拟主轴下超阈值会冻结主轴, 扫频时请写大(如500)]]></Comment>
             <BaseType GUID="{18071995-0000-0000-0000-00000000000d}">REAL</BaseType>
           </Symbol>
           <Symbol CreateSymbol="true">
@@ -1028,6 +1028,71 @@
             <Comment TxtId=""><![CDATA[当前生效的转矩前馈增益(LMS学习或手调), 只读]]></Comment>
             <BaseType GUID="{18071995-0000-0000-0000-00000000000d}">REAL</BaseType>
           </Symbol>
+          <Symbol CreateSymbol="true">
+            <Name>Axis0IdealErrMm</Name>
+            <Comment TxtId=""><![CDATA[轴0 理想偏差 [mm](理想-实际), 评价超前/前馈效果用这个]]></Comment>
+            <BaseType GUID="{18071995-0000-0000-0000-00000000000d}">REAL</BaseType>
+          </Symbol>
+          <Symbol CreateSymbol="true">
+            <Name>Axis1IdealErrMm</Name>
+            <Comment TxtId=""><![CDATA[轴1 理想偏差 [mm](理想-实际)]]></Comment>
+            <BaseType GUID="{18071995-0000-0000-0000-00000000000d}">REAL</BaseType>
+          </Symbol>
+          <Symbol CreateSymbol="true">
+            <Name>Axis2IdealErrMm</Name>
+            <Comment TxtId=""><![CDATA[轴2 理想偏差 [mm](理想-实际)]]></Comment>
+            <BaseType GUID="{18071995-0000-0000-0000-00000000000d}">REAL</BaseType>
+          </Symbol>
+          <Symbol CreateSymbol="true">
+            <Name>Axis3IdealErrMm</Name>
+            <Comment TxtId=""><![CDATA[轴3 理想偏差 [mm](理想-实际)]]></Comment>
+            <BaseType GUID="{18071995-0000-0000-0000-00000000000d}">REAL</BaseType>
+          </Symbol>
+          <Symbol CreateSymbol="true">
+            <Name>FeedMasterVelMmS</Name>
+            <Comment TxtId=""><![CDATA[主轴实际速度 mm/s(相位差分,凸轮/齿轮通用), 只读]]></Comment>
+            <BaseType GUID="{18071995-0000-0000-0000-00000000000d}">REAL</BaseType>
+          </Symbol>
+          <Symbol CreateSymbol="true">
+            <Name>bFeedAlgoDisable</Name>
+            <Comment TxtId=""><![CDATA[算法旁路: 0=正常(默认), 1=超前/速度前馈/转矩前馈/LMS 全关(纯凸轮), 任务总时间 A/B 测量用]]></Comment>
+            <BaseType GUID="{18071995-0000-0000-0000-000000000002}">USINT</BaseType>
+          </Symbol>
+          <Symbol CreateSymbol="true">
+            <Name>bGearOnly</Name>
+            <Comment TxtId=""><![CDATA[1=电子齿轮(4轴速比1跟主轴相位,全程匀速,扫频用), 0=凸轮模式]]></Comment>
+            <BaseType GUID="{18071995-0000-0000-0000-000000000002}">USINT</BaseType>
+          </Symbol>
+          <Symbol CreateSymbol="true">
+            <Name>bMasterDrive</Name>
+            <Comment TxtId=""><![CDATA[1=主轴驱动(实体虚轴,CSV按SigOffset转), 0=主轴只读(生产模式)]]></Comment>
+            <BaseType GUID="{18071995-0000-0000-0000-000000000002}">USINT</BaseType>
+          </Symbol>
+          <Symbol CreateSymbol="true">
+            <Name>bFeedIlcEnable</Name>
+            <Comment TxtId=""><![CDATA[1=ILC迭代学习补偿开(边学边用), 0=关]]></Comment>
+            <BaseType GUID="{18071995-0000-0000-0000-000000000002}">USINT</BaseType>
+          </Symbol>
+          <Symbol CreateSymbol="true">
+            <Name>FeedIlcMaxCorrMm</Name>
+            <Comment TxtId=""><![CDATA[ILC表里最大修正量 mm, 只读]]></Comment>
+            <BaseType GUID="{18071995-0000-0000-0000-00000000000d}">REAL</BaseType>
+          </Symbol>
+          <Symbol CreateSymbol="true">
+            <Name>DecelScale</Name>
+            <Comment TxtId=""><![CDATA[减速段α项折扣 0.3~1.0(1=不打折), 需 bLiveTuning=1; 只作用Ka项与60B2, v项不打折]]></Comment>
+            <BaseType GUID="{18071995-0000-0000-0000-00000000000d}">REAL</BaseType>
+          </Symbol>
+          <Symbol CreateSymbol="true">
+            <Name>FeedIlcCycles</Name>
+            <Comment TxtId=""><![CDATA[ILC已学习圈数, 只读]]></Comment>
+            <BaseType GUID="{18071995-0000-0000-0000-000000000005}">UINT</BaseType>
+          </Symbol>
+          <Symbol CreateSymbol="true">
+            <Name>FeedIlcState</Name>
+            <Comment TxtId=""><![CDATA[ILC状态 0=未使能 1=学习中 2=已收敛冻结, 只读]]></Comment>
+            <BaseType GUID="{18071995-0000-0000-0000-000000000002}">USINT</BaseType>
+          </Symbol>
         </DataArea>
       </DataAreas>
       <InterfacePointers>
@@ -1043,6 +1108,6 @@
   </Modules>
   <Library>
     <Name>WASR_TC</Name>
-    <Version>0.0.0.7</Version>
+    <Version>0.0.0.8</Version>
   </Library>
 </TcModuleClass>

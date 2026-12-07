@@ -2,6 +2,7 @@
 #pragma hdrstop
 
 #include "FeedSequencer.h"
+#include "FeedILC.h"        /* CFeedILC：ILC 修正表（compensationHook 查它） */
 #include <cmath>
 #include <string.h>
 
@@ -28,6 +29,9 @@ FEED_CONFIG_T g_cfgFeed = {
                                       (要回到老方案: 这里填 20.3, fVelFfGain 填 0) */
     0.0,                           /* fLeadAccMs2：加速度前馈默认关（扫参起点 0.05~0.2） */
     1.0,                           /* fVelFfGain：速度前馈满量（0=关闭） */
+    0.5,                           /* fVelFfEffA：1ms/280 实测有效系数（独立标定，不借 θ̂） */
+    248.0,                         /* fKvPosLoop：1ms 实测位置环增益（残差扣除用，
+                                      与速度 LMS 内部 fKv=47.8 是两个东西，别混） */
     0.0,                           /* fVelFfAccGainMs：加速度前馈项默认关（方案B，扫参 3~15） */
     50.0,                          /* fMaxFollowErrMm：一级阈值（虚轴跳闸/真轴报警），0=关闭。
                                       默认 50 ≈ 1/4 辊周长起步，稳态带前馈应在个位数，
@@ -45,6 +49,11 @@ FEED_CONFIG_T g_cfgFeed = {
                                       (2026-11-24, 对拖机械连好、3E 不使能状态测)
                                       这里是兜底初值：使能后每拍被 SDO 读回值覆盖；
                                       Status.InertiaRatioN > 0 时手填强制覆盖（2026-11-26） */
+    0.80,                          /* fDecelScale：减速段 α 项打折（2026-12-05）
+                                      摩擦不对称：加速要 Jα+F、减速只要 Jα−F，
+                                      同一增益加速调平了减速必过补 ≈2F。
+                                      1.0 = 不打折（老行为）；0.8 = 减速给 8 折。
+                                      扫参 1.0 / 0.85 / 0.7，看减速段均值≈0 且停等回退最小 */
     0                              /* nAutoStopCycles：0 = 不限（靠 bFeedStart 手动停）
                                       与原来行为完全一致；>0 时跑够 N 整圈自动停 */
 };
@@ -65,6 +74,15 @@ CFeedSequencer::CFeedSequencer() {
     m_bPrevValid = false;
     m_fPhaseUnwrapped = 0.0;
     m_nDoneCycles = 0;      /* init 之前被 getDoneCycles 读到也必须是 0，不能是栈垃圾 */
+    m_pIlc = 0;             /* ILC 表默认不注入（compensationHook 返回 0） */
+    m_fCamXCur = 0.0;
+
+    /* 耗时统计: 默认关闭（等挂载层注入 tick 源），累加器全清零 */
+    m_pfnPerfTick = 0;
+    resetPerf();
+    /* 补偿模块: 构造即归零（init 时会按配置重设）；旁路默认关 */
+    m_leadComp.init(0.0, 0.0);
+    m_bAlgoDisabled = false;
     for (int i = 0; i < 4; i++) {
         m_afPosBase[i] = 0.0;
     }
@@ -104,6 +122,10 @@ bool CFeedSequencer::init(const FEED_CONFIG_T* pCfg) {
     }
     m_nAxisCount = pCfg->nAxisCount;
     m_cfg = *pCfg;   /* 参数快照 */
+    /* 超前补偿模块按配置重设（init 即新会话，直接设定不走斜坡）；
+       旁路标志复位 —— init 后默认回到正常算法输出 */
+    m_leadComp.init(pCfg->fLeadTimeMs, pCfg->fLeadAccMs2);
+    m_bAlgoDisabled = false;
     /* 状态与位移基准复位：init 即新会话（挂载层会重新采样指令原点），
        否则重新使能后旧累计位移叠加到新原点，607A 指令瞬间跳变（飞车风险） */
     m_bStart = false;
@@ -126,29 +148,34 @@ void CFeedSequencer::setStart(bool bStart) {
     m_bStart = bStart;
 }
 
-/* 在线调参：刷 m_cfg 快照里的补偿参数（不必重新 init / 重编译）
-   传负值表示"这一项不动"：上位机只改一个旋钮时不用把其它项也背一遍
-   fLeadTimeMs 限速 0.05ms/拍：位置指令每拍最多跳 v×0.05ms（5840mm/s 时约 0.29mm），
-   即使手滑输个大值也是斜坡过去，不会一步跳过去打死机械 */
+/* 在线调参：刷补偿参数（不必重新 init / 重编译）
+   传负值表示"这一项不动"：上位机只改一个旋钮时不用把其它项也背一遍。
+   ★ 2026-12-01：LeadTime/LeadAcc 连人带斜坡状态迁入 CFeedLeadComp，
+     本函数只剩转发；0.05ms/拍限速在模块内部（updateParams），语义不变。 */
 void CFeedSequencer::setLiveTuning(double fLeadTimeMs, double fLeadAccMs2,
-                                   double fVelFfAccGainMs) {
+                                   double fVelFfAccGainMs, double fDecelScale) {
 
-    if (fLeadTimeMs >= 0.0) {
-        double fStep = fLeadTimeMs - m_cfg.fLeadTimeMs;
-        if (fStep >  0.05) { fStep =  0.05; }
-        if (fStep < -0.05) { fStep = -0.05; }
-        m_cfg.fLeadTimeMs += fStep;
-    }
-    if (fLeadAccMs2 >= 0.0) {
-        m_cfg.fLeadAccMs2 = fLeadAccMs2;
-    }
+    m_leadComp.updateParams(fLeadTimeMs, fLeadAccMs2);
     if (fVelFfAccGainMs >= 0.0) {
         m_cfg.fVelFfAccGainMs = fVelFfAccGainMs;
+    }
+    /* 减速段 α 折扣（2026-12-05）：必须走快照刷新 —— 60B1 的 Ka 项在 tick 里用
+       m_cfg.fDecelScale，直接改 g_cfgFeed 不会生效（TorFf 那一路是每拍现读
+       g_cfgFeed，不走快照，两处口径不同是有意的：一处算速度、一处算转矩）。 */
+    if (fDecelScale >= 0.0) {
+        m_cfg.fDecelScale = fDecelScale;
     }
 }
 
 void CFeedSequencer::tick(double fMasterPhase, double fDtSec, const double* afActPosMm,
                           double afCmdPosMm[4]) {
+
+    /* 耗时统计打点开关：pfn 为空时下面所有 if 都跳假，开销只有一个判空。
+       ★ 2026-12-01 槽位重排：只测「可移植算法」（前馈计算段），
+         相位解缠/凸轮求值/状态机是 PLC 原生能力，移植时不用我们的代码，
+         不再打点。 */
+    unsigned long long tPerf = 0;
+    const bool bPerf = (m_pfnPerfTick != 0);
 
     /* ---- 主轴相位解缠: 外部相位 -> 内部单调累加相位 ----
        虚拟主轴是无界累加的, 现场主轴相位却来自滚筒编码器, 取值在 [0, 周长) 内循环。
@@ -190,6 +217,7 @@ void CFeedSequencer::tick(double fMasterPhase, double fDtSec, const double* afAc
     /* 以下全部用解缠后的单调相位 */
     const double fPhase = m_fPhaseUnwrapped;
     double fCamX = fPhase - m_fCamOrigin;
+    m_fCamXCur = fCamX;     /* 存当前相位，compensationHook 查 ILC 表用（2026-12-02） */
 
     switch (m_eState) {
         case FEED_IDLE: {
@@ -271,55 +299,74 @@ void CFeedSequencer::tick(double fMasterPhase, double fDtSec, const double* afAc
        evalPos(越界钳位=终值)，指令会多算一个「整段位移」(+680mm)，回 IDLE 时
        再减去，形成「先正冲、后倒退」的两次大跳变（实测 ±450k 指令单位） */
     double fCamXEff = (m_eState == FEED_CAM_RUN) ? fCamX : 0.0;
-    double fLeadSec = m_cfg.fLeadTimeMs * 0.001;    /* ms → s */
-    double afIdealMm[4] = {0.0, 0.0, 0.0, 0.0};
-    double afVelFf[4]   = {0.0, 0.0, 0.0, 0.0};
-    double afAccMm[4]   = {0.0, 0.0, 0.0, 0.0};
+    double afIdealMm[4]  = {0.0, 0.0, 0.0, 0.0};
+    double afVelFf[4]    = {0.0, 0.0, 0.0, 0.0};
+    double afAccMm[4]    = {0.0, 0.0, 0.0, 0.0};
+    double afRatio[4]    = {0.0, 0.0, 0.0, 0.0};   /* 速比暂存（两段之间传递） */
+    double afAccAxis[4]  = {0.0, 0.0, 0.0, 0.0};   /* 从轴加速度暂存（同上） */
+
+    /* ---- 阶段 1: 凸轮求值（只算，不输出；PLC 原生能力，不打点）----
+       ★ 2026-11-30 拆成两段是为了分别计时（PERF_MON），数学上与原来完全等价：
+         原来一个循环里先求三次多项式再算前馈，现在求值归求值、前馈归前馈，
+         中间只隔两个临时数组。 */
     for (int i = 0; i < 4; i++) {
         if (i < m_nAxisCount) {
             /* 速比一次求值, 位置前馈(指令超前)与速度前馈共用, 避免两处口径漂移 */
-            double fRatio = m_aFeeder[i].evalVel(fCamXEff);
+            afRatio[i] = m_aFeeder[i].evalVel(fCamXEff);
             /* 凸轮理论位置（不含超前）：工艺期望的实际位置 */
-            double fIdeal = m_afPosBase[i] + m_aFeeder[i].evalPos(fCamXEff);
-            /* 超前补偿（替代驱动器速度前馈）：指令前移「轴速度 × T」
-               轴速度 = 速比×主轴速度，故前移量 = evalVel(x)·v_master·T（一阶泰勒，等价相位提前）
-               凸轮两端速比为 0 → 起停无跳变；T=0 时与原实现完全一致 */
-            double fLead = fRatio * fMasterVel * fLeadSec;
-            /* 二阶项：前移量 = T·v + k·a（a = 凸轮曲率 × 主轴速度²）
-               实测（350m/min, T=20.3ms）加速段残余 +9.2mm（实际落后）、
-               减速段残余 -6.8mm（实际超前）——两者都说明「轴跟不上速度变化」，
-               故加速(a>0)要多给超前、减速(a<0)要少给，符号为 **加**。
-               同步段曲率为 0 → 该项不影响稳态段，只修加减速过渡。
-               k 的量纲是 ms²，起点建议 30~60（k=50 时在 350 档约补 9mm） */
+            afIdealMm[i] = m_afPosBase[i] + m_aFeeder[i].evalPos(fCamXEff);
             /* 从轴加速度 [mm/s²]：位置超前二阶项、速度前馈加速度项(方案B)、
                转矩前馈(方案C) 三者共用 —— 既然都在这条链上，就只求一次。
                evalAcc 是凸轮查表二阶导，开销小；无条件算比"按需判断"更好维护：
                以后再加一个用加速度的补偿，不会因为忘了改这个 if 而静默算出 0。 */
-            double fAccAxis = m_aFeeder[i].evalAcc(fCamXEff) * fMasterVel * fMasterVel;
-            if (m_cfg.fLeadAccMs2 > 0.0) {
-                fLead += fAccAxis * (m_cfg.fLeadAccMs2 * 1.0e-6);
+            afAccAxis[i] = m_aFeeder[i].evalAcc(fCamXEff) * fMasterVel * fMasterVel;
+        }
+    }
+
+    /* ---- 阶段 2: 超前补偿 + 前馈输出（可移植算法段，打点只打这段）----
+       公式唯一来源：CFeedLeadComp / CVelFfCalc（抽取后单一出处，改公式只改模块）。
+       旁路（m_bAlgoDisabled）：整段不计算、输出 0 —— 任务总时间 A/B 测量
+       测的"开/关差值"就是这段的真实成本（连缓存效应都含）。 */
+    if (bPerf && !m_bAlgoDisabled) {
+        tPerf = m_pfnPerfTick();
+    }
+    for (int i = 0; i < 4; i++) {
+        if (i < m_nAxisCount) {
+            if (m_bAlgoDisabled) {
+                /* 算法旁路：纯凸轮输出（PLC 原生就有的部分） */
+                afCmdPosMm[i] = afIdealMm[i] + compensationHook(i);
+                afVelFf[i] = 0.0;
+                afAccMm[i]  = 0.0;
+            } else {
+                /* 位置超前补偿（CFeedLeadComp，607A 通道） */
+                double fLead = m_leadComp.compute(afRatio[i], fMasterVel, afAccAxis[i]);
+                afCmdPosMm[i] = afIdealMm[i] + fLead + compensationHook(i);
+                /* 速度前馈标称值（CVelFfCalc，60B1 通道；增益由挂载层乘，
+                   增益本身是 LMS 的学习对象）。
+                   非 CAM_RUN 强制 0 (残留的速度偏置会让电机自己跑) */
+                afVelFf[i] = (m_eState == FEED_CAM_RUN)
+                            ? CVelFfCalc::computeNominalMmS(afRatio[i], fMasterVel,
+                                                            afAccAxis[i],
+                                                            m_cfg.fVelFfAccGainMs,
+                                                            m_cfg.fDecelScale,
+                                                            FEED_DECEL_REF_MMS2)
+                            : 0.0;
+                /* 加速度只上报运动学值，不做电机折算 —— 停/非 RUN 一律 0，
+                   否则挂载层会在起停段按凸轮起点曲率算出一份假转矩前馈 */
+                afAccMm[i] = (m_eState == FEED_CAM_RUN) ? afAccAxis[i] : 0.0;
             }
-            afIdealMm[i] = fIdeal;
-            afCmdPosMm[i] = fIdeal + fLead + compensationHook(i);
-            /* 速度前馈 = 轴速度 [mm/s]，只表示"这一刻该跑多快"，与 T 无关；
-               非 CAM_RUN 强制 0 (残留的速度偏置会让电机自己跑)
-               加速度项(方案B)：+ Ka·a，把加速段"该多跑的那点速度"提前给出，
-               位置环不用攒误差去追 → 消掉进同步段的过冲。
-               量纲: a[mm/s²] × Ka[ms] × 1e-3 = mm/s */
-            afVelFf[i] = (m_eState == FEED_CAM_RUN)
-                        ? (fRatio * fMasterVel + m_cfg.fVelFfAccGainMs * 1.0e-3 * fAccAxis)
-                        : 0.0;
-            /* 加速度只上报运动学值，不做电机折算 —— 停/非 RUN 一律 0，
-               否则挂载层会在起停段按凸轮起点曲率算出一份假转矩前馈 */
-            afAccMm[i] = (m_eState == FEED_CAM_RUN) ? fAccAxis : 0.0;
         } else {
             afCmdPosMm[i] = 0.0;
         }
+    }
+    if (bPerf && !m_bAlgoDisabled) {
+        perfAccum(FEED_PERF_FFCALC, m_pfnPerfTick() - tPerf);
     }
 
     /* 监视量登记 */
     m_mon.nState = (int)m_eState;
     m_mon.fMasterPhase = fPhase;   /* 解缠后的单调相位（Scope 上连续，不会每圈跳回 0） */
+    m_mon.fMasterVelMmS = fMasterVel;   /* 主轴实际速度（扫频录波形用） */
     m_mon.fCamX = fCamX;
     for (int i = 0; i < 4; i++) {
         m_mon.afCmdPosMm[i] = afCmdPosMm[i];
@@ -344,8 +391,53 @@ void CFeedSequencer::getMonitor(FEED_MONITOR_T* pOut) const {
     }
 }
 
+/* ---- 分段耗时统计（2026-11-30）---- */
+
+void CFeedSequencer::getPerf(int nSlot, FEED_PERF_T* pOut) const {
+
+    if ((pOut == 0) || (nSlot < 0) || (nSlot >= FEED_PERF_SLOT_CNT)) {
+        return;
+    }
+    *pOut = m_aPerf[nSlot];
+}
+
+void CFeedSequencer::resetPerf(void) {
+
+    for (int i = 0; i < FEED_PERF_SLOT_CNT; i++) {
+        m_aPerf[i].nMin   = 0;
+        m_aPerf[i].nMax   = 0;
+        m_aPerf[i].nSum   = 0;
+        m_aPerf[i].nCount = 0;
+        PerfHistClear(m_aPerf[i].nHist);
+    }
+}
+
+/* 累加一段耗时。第一个样本同时作为 min/max 初值，
+   所以 reset 后不设 nMin = 全 1 也不会错 */
+void CFeedSequencer::perfAccum(int nSlot, unsigned long long nTick) {
+
+    FEED_PERF_T* p;
+
+    if ((nSlot < 0) || (nSlot >= FEED_PERF_SLOT_CNT)) {
+        return;
+    }
+    p = &m_aPerf[nSlot];
+    if (p->nCount == 0) {
+        p->nMin = nTick;
+        p->nMax = nTick;
+    } else {
+        if (nTick < p->nMin) { p->nMin = nTick; }
+        if (nTick > p->nMax) { p->nMax = nTick; }
+    }
+    p->nSum += nTick;
+    p->nCount++;
+    PerfHistAdd(p->nHist, nTick);
+}
+
 double CFeedSequencer::compensationHook(int nAxisIdx) const {
 
-    (void)nAxisIdx;
-    return 0.0;   /* v1：补偿预留插座，DOB/AI 后续在此叠加 */
+    /* ILC 迭代学习修正（2026-12-02）：查注入的相位表，叠加到位置指令。
+       单向依赖——只经 getCorrectionMm() 查表，不认识 ILC 内部；
+       未注入（NULL）或未使能时返回 0，行为与 v1 完全一致。 */
+    return (m_pIlc != 0) ? m_pIlc->getCorrectionMm(m_fCamXCur, nAxisIdx) : 0.0;
 }

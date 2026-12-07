@@ -23,7 +23,13 @@ CVelFfAdapt::CVelFfAdapt()
     , m_fLastResidMmS(0.0)
     , m_nFreezeCnt(0)
     , m_nCyclesLearned(0)
+    , m_nGainHistCnt(0)
+    , m_nGainHistIdx(0)
 {
+    /* 窗口缓冲清零（不放初始化列表：数组逐个初始化在 C++98 下要写循环） */
+    for (int k = 0; k < c_nGainHistN; k++) {
+        m_afGainHist[k] = 0.0;
+    }
     /* 默认值：全部来自机台实测（2026-11-25，见 FeedConfig.h 与「前馈调参阶段报告.md」） */
     init(NULL);
 }
@@ -40,11 +46,11 @@ void CVelFfAdapt::init(const VELFF_ADAPT_CFG_T* pCfg)
         m_cfg.fMaxStepPerCycle  = 0.05;
         m_cfg.fSyncVelMinMmS    = 1000.0;
         m_cfg.fSyncAccMaxMmS2   = 5000.0;
-        m_cfg.nSyncSkipSamples  = 60;
-        m_cfg.nMinSyncSamples   = 30;
-        m_cfg.fErrMaxMm         = 50.0;
+        m_cfg.fSyncSkipSec      = 0.030;
+        m_cfg.fMinSyncSec       = 0.015;
+        m_cfg.fErrMaxMm         = 300.0;   /* 只挡真野点；写 50 会与同步段残差同量级 → 死锁 */
         m_cfg.nFreezeCycles     = 3;
-        m_cfg.fFreezeDelta      = 0.002;
+        m_cfg.fFreezeDelta      = 0.01;    /* 最近 5 圈增益极差 < 1% 才算收敛 */
     } else {
         m_cfg = *pCfg;
     }
@@ -55,7 +61,10 @@ void CVelFfAdapt::init(const VELFF_ADAPT_CFG_T* pCfg)
     if (m_cfg.fGainMin <= 0.0)         { m_cfg.fGainMin = 0.5; }
     if (m_cfg.fGainMax <= m_cfg.fGainMin) { m_cfg.fGainMax = m_cfg.fGainMin + 0.1; }
     if (m_cfg.fMaxStepPerCycle <= 0.0) { m_cfg.fMaxStepPerCycle = 0.05; }
-    if (m_cfg.nMinSyncSamples < 1)     { m_cfg.nMinSyncSamples = 30; }
+    if (m_cfg.fSyncSkipSec <= 0.0)     { m_cfg.fSyncSkipSec = 0.030; }
+    if (m_cfg.fMinSyncSec <= 0.0)      { m_cfg.fMinSyncSec = 0.015; }
+    if (m_cfg.fErrMaxMm <= 0.0)        { m_cfg.fErrMaxMm = 300.0; }
+    if (m_cfg.fFreezeDelta <= 0.0)     { m_cfg.fFreezeDelta = 0.01; }
 }
 
 double CVelFfAdapt::clampD(double v, double lo, double hi)
@@ -78,6 +87,13 @@ void CVelFfAdapt::reset(double fGainSeed)
     m_fLastResidMmS = 0.0;
     m_nFreezeCnt    = 0;
     m_nCyclesLearned = 0;
+    /* 冻结窗口清空：上一轮的增益历史不能算进新一轮的极差，否则 reset 后
+       第一次判据就可能拿"上一轮的 1.5 vs 这一轮的 1.0"当极差，白等 5 圈 */
+    for (int k = 0; k < c_nGainHistN; k++) {
+        m_afGainHist[k] = m_fGainOut;
+    }
+    m_nGainHistCnt = 0;
+    m_nGainHistIdx = 0;
     clearCycleAccum();
 }
 
@@ -98,11 +114,19 @@ void CVelFfAdapt::clearCycleAccum()
 }
 
 void CVelFfAdapt::tick(bool bCamRun, int nDoneCycles,
-                       double fErrMm, double fVelMmS, double fAccMmS2)
+                       double fErrMm, double fVelMmS, double fAccMmS2,
+                       double fDtSec)
 {
     if (!m_bEnable) {
         return;
     }
+
+    /* 时间 → 拍数换算（不同任务周期自适应；dt 异常时按 0.5ms 兜底） */
+    double fDt = (fDtSec > 1e-9) ? fDtSec : 5.0e-4;
+    int nSkipSamples = (int)ceil(m_cfg.fSyncSkipSec / fDt);
+    int nMinSamples  = (int)ceil(m_cfg.fMinSyncSec  / fDt);
+    if (nSkipSamples < 0) { nSkipSamples = 0; }
+    if (nMinSamples  < 1) { nMinSamples  = 1; }
 
     /* 重新启动（圈数被清 0）：本圈累计作废，等下一次圈末再学 */
     if (nDoneCycles < m_nPrevCycles) {
@@ -119,7 +143,7 @@ void CVelFfAdapt::tick(bool bCamRun, int nDoneCycles,
     if (nDoneCycles > m_nPrevCycles) {
         m_nPrevCycles = nDoneCycles;
         if (m_eState == VELFF_ADAPT_LEARNING) {
-            updateCycle();
+            updateCycle(nMinSamples);
         }
         clearCycleAccum();
         return;                         /* 圈末这一拍不再计入下一圈 */
@@ -142,7 +166,7 @@ void CVelFfAdapt::tick(bool bCamRun, int nDoneCycles,
 
     m_nSyncSeen++;
     /* 跳过镇定段：进同步后的过冲回落是瞬态误差，不是稳态样本 */
-    if (m_nSyncSeen <= m_cfg.nSyncSkipSamples) {
+    if (m_nSyncSeen <= nSkipSamples) {
         return;
     }
     /* 野点剔除：误差超出上限 = 跳闸前兆或采集异常，这一拍不学 */
@@ -154,10 +178,10 @@ void CVelFfAdapt::tick(bool bCamRun, int nDoneCycles,
     m_nSyncSamples++;
 }
 
-void CVelFfAdapt::updateCycle()
+void CVelFfAdapt::updateCycle(int nMinSamples)
 {
     /* 样本不足（圈被截断/同步段太短）：这圈不学、不计圈 */
-    if (m_nSyncSamples < m_cfg.nMinSyncSamples) {
+    if (m_nSyncSamples < nMinSamples) {
         return;
     }
 
@@ -185,16 +209,46 @@ void CVelFfAdapt::updateCycle()
     const double gNew = clampD(m_fGainOut + gStep,
                                m_cfg.fGainMin, m_cfg.fGainMax);
 
-    /* 冻结判据（红线 3）：连续 N 圈步长足够小 → 认为收敛，停止追噪声 */
-    if (fabs(gNew - m_fGainOut) < m_cfg.fFreezeDelta) {
-        if (++m_nFreezeCnt >= m_cfg.nFreezeCycles) {
-            m_eState = VELFF_ADAPT_FROZEN;
+    /* ---- 冻结判据（2026-12-05 改为"极差窗口"）----
+       旧写法"连续 3 圈 |Δg| < 0.002"会被正常的圈间抖动打断：
+       280m/min 下同步段误差圈间抖 ±2mm 就让 Δθ≈0.0021 → 计数反复清零
+       → 状态永远停在 LEARNING(1)，转矩 LMS 的前置条件（state==2）永不成立。
+       改看最近 c_nGainHistN 圈的极差：
+         随机抖动 → 极差小 → 冻结；
+         还在定向爬（每圈 +0.3%）→ 5 圈极差 0.015 > 0.01 → 继续学。
+       窗口没填满之前不判（前 5 圈先让它跑起来）。 */
+    m_afGainHist[m_nGainHistIdx] = gNew;
+    m_nGainHistIdx = (m_nGainHistIdx + 1) % c_nGainHistN;
+    if (m_nGainHistCnt < c_nGainHistN) {
+        m_nGainHistCnt++;
+    }
+    if (m_nGainHistCnt >= c_nGainHistN) {
+        if (getGainSpread() < m_cfg.fFreezeDelta) {
+            if (++m_nFreezeCnt >= m_cfg.nFreezeCycles) {
+                m_eState = VELFF_ADAPT_FROZEN;
+            }
+        } else {
+            m_nFreezeCnt = 0;
         }
-    } else {
-        m_nFreezeCnt = 0;
     }
 
     m_fGainOut     = gNew;
     m_fLastResidMmS = res;
     m_nCyclesLearned++;
+}
+
+/* 最近窗口内输出增益的极差（max − min）。窗口未填满时返回一个大于任何合理
+   fFreezeDelta 的值，让判据自然"不成立"—— 调用方不用再判窗口是否满。 */
+double CVelFfAdapt::getGainSpread() const
+{
+    if (m_nGainHistCnt <= 0) {
+        return 1.0e9;
+    }
+    double lo = m_afGainHist[0];
+    double hi = m_afGainHist[0];
+    for (int k = 1; k < m_nGainHistCnt; k++) {
+        if (m_afGainHist[k] < lo) { lo = m_afGainHist[k]; }
+        if (m_afGainHist[k] > hi) { hi = m_afGainHist[k]; }
+    }
+    return hi - lo;
 }

@@ -10,6 +10,7 @@
 #include "MotorSpec.h"
 // 转矩限幅
 #include "WASR_ControlConfig.h"
+#include "FeedConfig.h"        // FEED_POS_WRAP_ENABLE / FeedPosWrapToLong（位置自然回绕）
 
 // 任务周期 [ns] → 控制周期 [s], 下限 1us
 static float DtSecFromCycleNS(ULONG cycleNS)
@@ -21,18 +22,62 @@ static float DtSecFromCycleNS(ULONG cycleNS)
     return dt;
 }
 
-// 目标位置 [指令单位] 四舍五入到 LONG, 并限制在 int32 可用范围内
+// 在线调参防呆（2026-12-04）：把 Status 里的手填值夹进 [fLo, fHi]，
+// 并**回写字段** —— 越界时现场能看到输入值自己弹回来，比只记日志直观。
+// 为什么需要：这几个值直接进 g_cfgFeed，而 60B1 原来没有输出限幅，
+//   手滑填个大值就是全量下发（飞车）。上限见 WASR_ControlConfig.h。
+static double ClampParamToField(float* pField, double fLo, double fHi)
+{
+    double fVal = (double)(*pField);
+    if (fVal < fLo) { fVal = fLo; }
+    if (fVal > fHi) { fVal = fHi; }
+    *pField = (float)fVal;
+    return fVal;
+}
+
+#if PERF_MON_ENABLE
+// 分段耗时统计的计时源（2026-11-30）
+// 为什么不用 QueryPerformanceCounter：那是 windows.h 的 API，而 TwinCAT RT 模块
+//   用的是 NT 风格基础类型（TcDef.h 把 BOOL 定义成 unsigned int），一旦 include
+//   windows.h 就会与之冲突（C2371 类型重定义），还会把 KSPIN_LOCK 那套搞乱。
+// 用什么：TwinCAT 自己的 OsQueryTickCount100Ns()（见 SDK 的 OsBase.h，已经通过
+//   TcPch.h 引入），直接返回 100ns 单位的 64 位计数 —— 不用查频率、不用换算，
+//   单调递增，8kHz 下连续调用开销远小于 1us。
+//   ★ 分辨率 100ns：velff/torff 这种亚微秒的段会读到 0.0 或 0.1，属正常；
+//     真正要看的是 camcalc / feedseq 总计。
+// 为什么做成函数指针注入：CFeedSequencer 要保持"纯算法、零硬件依赖、可移植"，
+//   它自己不能碰 TwinCAT 头文件。Linux 侧换成 clock_gettime 替换这一个函数即可。
+static unsigned long long PerfTickNow()
+{
+	return (unsigned long long)OsQueryTickCount100Ns();
+}
+
+// 一段时间的 min/avg/max 从累加器换算成 us
+static void PerfToUs(ULONG64 nMin, ULONG64 nMax, ULONG64 nSum, ULONG nCount,
+                     double dUsPerTick, double* pMin, double* pAvg, double* pMax)
+{
+	if (nCount == 0) {
+		*pMin = 0.0;
+		*pAvg = 0.0;
+		*pMax = 0.0;
+		return;
+	}
+	*pMin = (double)nMin * dUsPerTick;
+	*pMax = (double)nMax * dUsPerTick;
+	*pAvg = ((double)nSum / (double)nCount) * dUsPerTick;
+}
+#endif
+
+// 目标位置 [指令单位] 四舍五入到 LONG
 // @param pos 目标位置 (double, 绝对位置可能是 2^31 量级) [指令单位]
 // @return 目标位置 [指令单位]
-// ★ 钳位值 MUST 与 FEED_POS_LIMIT_UNIT 一致 (送纸凸轮那边按同一上限判跳闸),
-//   原来写死 2e9: 绝对位置一旦越过 2e9, 607Ah 就被钉死, 表现为"电机不动、
-//   转矩 1%、驱动器不报错、程序侧跟随偏差发散" —— 2026-11-23 实机踩过。
+// ★ 2026-12-02 改为「自然回绕」：不再钳位，按 2^32 取模映射到 int32。
+//   原因见 FeedConfig.h 的 FEED_POS_WRAP_ENABLE 注释（齿轮/凸轮位置模式跑满 48.9 m
+//   就死，自动扫频 33 档要 4.29 km）。实现单点在 FeedPosWrapToLong()。
+//   老行为（钳 ±FEED_POS_LIMIT_UNIT）由 FEED_POS_WRAP_ENABLE=0 还原。
 static LONG PosToLong(double pos)
 {
-    double p = (pos >= 0.0) ? (pos + 0.5) : (pos - 0.5);
-    if (p >  FEED_POS_LIMIT_UNIT) p =  FEED_POS_LIMIT_UNIT;
-    if (p < -FEED_POS_LIMIT_UNIT) p = -FEED_POS_LIMIT_UNIT;
-    return (LONG)p;
+    return (LONG)FeedPosWrapToLong(pos);
 }
 
 // 驱动侧 CiA402 模式号: CSV(9) / CST(10) / CSP(8)
@@ -250,6 +295,8 @@ CWASR_TC::CWASR_TC()
 		m_apDrive[i]         = NULL;
 		m_apLoad[i]          = NULL;
 		m_afActPosUnits[i]   = 0.0;
+		m_u32ActPosPrev[i]   = 0;      // 位置 unwrap 基准（首拍由第一次采样建立）
+		m_dActPosAccum[i]    = 0.0;
 		m_abOpDrive[i]       = false;
 		m_abOpLoad[i]        = false;
 	}
@@ -268,9 +315,15 @@ CWASR_TC::CWASR_TC()
 
 	// 主轴编码器: 未绑定（只有 profile 4 才会在 ApplySiteProfile 里绑上）
 	m_pMasterServo = NULL;
+	m_fMasterVelCmdUnit = 0.0;
 	// 转矩 LMS: 使能边沿检测初值
 	m_bFeedTorAdaptWasOn = false;
 	m_nFeedTorAdaptPrevState = 0;
+	m_nFeedTorSatDropPrev = 0;
+	// ILC 迭代学习: 状态边沿检测初值 + 把相位表注入凸轮序列器
+	// （单向依赖: FeedSequencer 只经 getCorrectionMm 查表, 不认识 ILC 内部）
+	m_nFeedIlcPrevState = 0;
+	m_testSeq.feedSeq.setIlc(&m_feedIlc);
 
 	// CoE SDO 工具: 只挂日志, 不建 ADS 端口 (第一次真正读写时才建)
 	m_coeSdo.SetTrace(&m_Trace);
@@ -303,6 +356,9 @@ CWASR_TC::CWASR_TC()
 	//   bAutoVelFfGain=1  → LMS 上电即学（种子: VelFfGain=0 → 用当前生效增益起步）
 	m_Status.AutoStopCycles  = 50;
 	m_Status.bAutoVelFfGain  = 1;
+	// 减速段 α 项折扣（2026-12-05）：给非零初值，避免 bLiveTuning=1 时数据区
+	// 初值 0 把减速段补偿悄悄关掉（0 = 减速段完全不补，现场会误判成"没效果"）
+	m_Status.DecelScale      = 0.8f;
 	// bLiveTuning 上升沿检测初值
 	m_prevLiveTuning = 0;
 	// Sig* 初值在第一次 CycleUpdate 按 ExperimentType 写入
@@ -360,6 +416,11 @@ HRESULT CWASR_TC::SetObjStatePS(PTComInitDataHdr pInitData)
 	// 也避免界面上还挂着上一轮的"成功/失败"(m_zeroCount 是累计值, 保留)
 	m_Status.Driver_SpdLoop_Kp = 0;
 	m_Status.Driver_SpdLoop_Ti = 0;
+
+#if PERF_MON_ENABLE
+	// 分段耗时统计: 每次进 OP 重新开始采样（预热期样本在预热结束时丢弃）
+	PerfInit();
+#endif
 	// 重新进入 OP 时按当前 ExperimentType 再写一次 Sig* 初值
 	m_lastExperimentType = -1;
 
@@ -578,6 +639,7 @@ void CWASR_TC::InitControl(float dtSec)
 		ServoIO* pServo = m_apDrive[a];
 		if (pServo == NULL) {
 			m_testSeq.feedMmToUnit[a] = 0.0;   // 未接的轴: 0 = 该轴不下发位置
+			m_testSeq.feedFfDir[a]    = 1.0;   // 前馈方向归正（该轴不输出，仅保持干净）
 			// 转矩前馈基准也清掉：换形态后这个轴可能原本挂着电机，
 			// 留着旧惯量会让 feedTorFf 算出一个没人用的非零值（不致命，但会误导波形）
 			m_testSeq.SetTorFfAxis(a, 0.0, 0.0, 0.0, (double)WASR_TC_TORFF_LIM);
@@ -589,6 +651,12 @@ void CWASR_TC::InitControl(float dtSec)
 		double fMmToUnit = (fMmPerRev > 0.0) ? (fUnitsPerRev / fMmPerRev) : 0.0;
 		m_testSeq.feedMmToUnit[a] = fMmToUnit;
 		afMmToUnit[a]             = fMmToUnit;
+		// 前馈方向（2026-12-07 机械反转轴）：只乘 60B1/60B2，不动位置通道。
+		// 非法值（非 ±1）按正转兜底，宁可不翻也不能乱翻。
+		{
+			double fDir = pProfile->afFfDir[a];
+			m_testSeq.feedFfDir[a] = (fDir < 0.0) ? -1.0 : 1.0;
+		}
 
 		// ---- 方案 C：转矩前馈基准（只给电机自身参数，R 由 Update 每拍现取）----
 		// 这里只做"机械属性 → 序列器"的搬运，公式在 SpeedTestSequencer::Update 里，
@@ -791,6 +859,11 @@ void CWASR_TC::AbsPosZeroRun()
 
 	// ---- 自动触发: 位置接近 int32 上限就挂 pending, 等停机窗口 ----
 	// 注意这里只记标志, 不清零: 此刻驱动器多半还使能着, 清了就是飞车。
+	// ★ 2026-12-02 位置自然回绕下必须关掉：m_afActPosUnits 是 unwrap 后的单调值，
+	//   跑一轮扫频就到 2e11 级，远超阈值 → 每拍挂 pending → 停机窗口一到就自动清零，
+	//   "不清零一直跑"直接失效。回绕模式下位置不再需要清（607A 合法翻负）。
+	//   手动清零（下面 Kp 写 1）保留，换驱动器/换固件后还要用它。
+#if (FEED_POS_WRAP_ENABLE == 0)
 	if ((m_zeroState == 0) && (m_zeroPending == 0) && (m_zeroRetryWait == 0)) {
 		for (a = 0; a < SITE_AXIS_MAX; a++) {
 			double v;
@@ -811,6 +884,7 @@ void CWASR_TC::AbsPosZeroRun()
 			}
 		}
 	}
+#endif
 
 	switch (m_zeroState) {
 
@@ -965,8 +1039,16 @@ void CWASR_TC::AbsPosZeroRun()
 		m_zeroPending = 0;
 		m_zeroSafeCnt = 0;
 		m_zeroState   = 0;
+		// 6064 被清到 0 了，unwrap 的累计值和基准必须同步归零，
+		// 否则下一拍算出差值 -accum（2e11 量级）→ actMm 瞬间 -400 万 mm。
+		// 归零后下一拍 dFw/dRw 都是 0，平滑接上。
+		for (a = 0; a < SITE_AXIS_MAX; a++) {
+			m_u32ActPosPrev[a] = 0;
+			m_dActPosAccum[a]  = 0.0;
+			m_afActPosUnits[a] = 0.0;
+		}
 		m_Trace.Log(tlAlways,
-			"WASR_TC: abs pos zero OK (total %u). NOTE: mechanical homing may be required on machine.",
+			"WASR_TC: abs pos zero OK (total %u), unwrap baselines reset. NOTE: mechanical homing may be required on machine.",
 			(unsigned)m_zeroCount);
 		break;
 
@@ -982,6 +1064,172 @@ void CWASR_TC::AbsPosZeroRun()
 	}
 #endif
 }
+
+#if PERF_MON_ENABLE
+///////////////////////////////////////////////////////////////////////////////
+// 分段耗时统计: 初始化 / 累加 / 汇总输出（2026-11-30 加，2026-12-01 重排）
+// 说明见 WASR_TC.h 里 PerfInit 的注释与 WASR_ControlConfig.h 的 PERF_MON_* 宏。
+//
+// 测量范围（2026-12-01 起）：只测「可移植算法」——
+//   FeedSequencer 内：位置超前 + 速度前馈计算（FEED_PERF_FFCALC）
+//   SpeedTestSequencer 内：转矩前馈换算（m_perfTorFfCalc）
+//   本层：两个 LMS 的 tick + 它们的状态处理包装（LMSWRAP）
+// 不测：凸轮求值 / 相位解缠 / 虚拟主轴 / 状态机 / PDO 输出 ——
+//   那些 PLC 原生就有，移植时不用我们的代码，测了反而误导算力评估。
+///////////////////////////////////////////////////////////////////////////////
+void CWASR_TC::PerfInit()
+{
+	int i;
+
+	// 100ns 计数：每秒 1e7 个 tick，dUsPerTick = 1e6/1e7 = 0.1 us
+	m_dPerfFreq = 1.0e7;
+
+	for (i = 0; i < PERF_SLOT_OWN_CNT; i++) {
+		m_aPerfOwn[i].nMin   = 0;
+		m_aPerfOwn[i].nMax   = 0;
+		m_aPerfOwn[i].nSum   = 0;
+		m_aPerfOwn[i].nCount = 0;
+		PerfHistClear(m_aPerfOwn[i].nHist);
+	}
+	m_nPerfWarmup = PERF_MON_WARMUP;
+	m_nPerfLogAt  = 0;      // 首次 PerfLog 只登记时刻, 不打日志
+
+	// 注入计时源给纯算法层与机器侧序列器, 并清掉它们的累计
+	m_testSeq.feedSeq.setPerfTick(PerfTickNow);
+	m_testSeq.feedSeq.resetPerf();
+	m_testSeq.setPerfTick(PerfTickNow);
+	m_testSeq.resetPerfTorFfCalc();
+
+	m_Trace.Log(tlAlways,
+		"PERF: enabled, OsQueryTickCount100Ns (100ns/tick), warmup=%u cycles, log every %u ms",
+		(unsigned)PERF_MON_WARMUP, (unsigned)PERF_MON_LOG_MS);
+}
+
+void CWASR_TC::PerfAccum(int nSlot, ULONG64 nTick)
+{
+	PERF_ACC_OWN_T* p;
+
+	if ((nSlot < 0) || (nSlot >= PERF_SLOT_OWN_CNT)) {
+		return;
+	}
+	p = &m_aPerfOwn[nSlot];
+	if (p->nCount == 0) {
+		p->nMin = nTick;
+		p->nMax = nTick;
+	} else {
+		if (nTick < p->nMin) { p->nMin = nTick; }
+		if (nTick > p->nMax) { p->nMax = nTick; }
+	}
+	p->nSum += nTick;
+	p->nCount++;
+	PerfHistAdd(p->nHist, nTick);
+}
+
+void CWASR_TC::PerfLog(void)
+{
+	ULONGLONG tNow;
+	ULONG64 tNext;
+	double  dUsPerTick;
+	double  dFfMin,  dFfAvg,  dFfMax;    // 位置超前+速度前馈计算（FeedSequencer 内）
+	double  dTcMin,  dTcAvg,  dTcMax;    // 转矩前馈换算（SpeedTestSequencer 内）
+	double  dVelMin, dVelAvg, dVelMax;   // 速度 LMS tick
+	double  dTorMin, dTorAvg, dTorMax;   // 转矩 LMS tick
+	double  dWrMin,  dWrAvg,  dWrMax;    // LMS 包装层总时长（含两次 tick）
+	double  dAwMin,  dAwAvg,  dAwMax;    // 包装本体 = 包装层 − 两次 tick
+	double  dFfP,  dTcP,  dVelP,  dTorP,  dWrP,  dAwP;   // p99.9（不受 1ms 抢占污染）
+	FEED_PERF_T fs;
+	FEED_PERF_T ft;
+	ULONG   nBase;
+
+	tNow  = (ULONG64)OsQueryTickCount100Ns();
+	tNext = tNow + (ULONG64)((double)PERF_MON_LOG_MS * 0.001 * m_dPerfFreq);
+
+	if (m_nPerfLogAt == 0) {
+		m_nPerfLogAt = tNext;
+		return;
+	}
+	if (tNow < m_nPerfLogAt) {
+		return;
+	}
+	m_nPerfLogAt = tNext;
+
+	dUsPerTick = (m_dPerfFreq > 0.0) ? (1.0e6 / m_dPerfFreq) : 0.0;
+
+	m_testSeq.feedSeq.getPerf(FEED_PERF_FFCALC, &fs);
+	m_testSeq.getPerfTorFfCalc(&ft);
+	nBase = fs.nCount;
+
+	PerfToUs(fs.nMin, fs.nMax, fs.nSum, fs.nCount,
+	         dUsPerTick, &dFfMin, &dFfAvg, &dFfMax);
+	PerfToUs(ft.nMin, ft.nMax, ft.nSum, ft.nCount,
+	         dUsPerTick, &dTcMin, &dTcAvg, &dTcMax);
+	PerfToUs(m_aPerfOwn[PERF_SLOT_VELLMS].nMin, m_aPerfOwn[PERF_SLOT_VELLMS].nMax,
+	         m_aPerfOwn[PERF_SLOT_VELLMS].nSum, m_aPerfOwn[PERF_SLOT_VELLMS].nCount,
+	         dUsPerTick, &dVelMin, &dVelAvg, &dVelMax);
+	PerfToUs(m_aPerfOwn[PERF_SLOT_TORLMS].nMin, m_aPerfOwn[PERF_SLOT_TORLMS].nMax,
+	         m_aPerfOwn[PERF_SLOT_TORLMS].nSum, m_aPerfOwn[PERF_SLOT_TORLMS].nCount,
+	         dUsPerTick, &dTorMin, &dTorAvg, &dTorMax);
+	PerfToUs(m_aPerfOwn[PERF_SLOT_LMSWRAP].nMin, m_aPerfOwn[PERF_SLOT_LMSWRAP].nMax,
+	         m_aPerfOwn[PERF_SLOT_LMSWRAP].nSum, m_aPerfOwn[PERF_SLOT_LMSWRAP].nCount,
+	         dUsPerTick, &dWrMin, &dWrAvg, &dWrMax);
+
+	// 包装本体（状态处理：使能/种子/收敛判断/回显）= 包装层总时长 − 两次 tick。
+	// 注意 LMS 的 tick 只在 bAdaptOn && bDataOk 时累积，包装层每拍都累积，
+	// 两者样本数不一致时（LMS 关着）包装本体 ≈ 包装层全部 —— 不做减法，直接用。
+	if ((m_aPerfOwn[PERF_SLOT_LMSWRAP].nCount > 0) &&
+	    (m_aPerfOwn[PERF_SLOT_VELLMS].nCount == m_aPerfOwn[PERF_SLOT_LMSWRAP].nCount) &&
+	    (m_aPerfOwn[PERF_SLOT_TORLMS].nCount == m_aPerfOwn[PERF_SLOT_LMSWRAP].nCount)) {
+		dAwMin = dWrMin - dVelMin - dTorMin;
+		dAwAvg = dWrAvg - dVelAvg - dTorAvg;
+		dAwMax = dWrMax - dVelMax - dTorMax;
+	} else {
+		dAwMin = dWrMin;
+		dAwAvg = dWrAvg;
+		dAwMax = dWrMax;
+	}
+	if (dAwMin < 0.0) { dAwMin = 0.0; }
+	if (dAwAvg < 0.0) { dAwAvg = 0.0; }
+	if (dAwMax < 0.0) { dAwMax = 0.0; }
+
+	// ---- p99.9（2026-12-02）----
+	// 为什么不用 max：125 µs 周期下实测 avg 0.10 µs、max 1039 µs，相差 4 个数量级，
+	//   那是宿主抢占（1 ms 级 DPC/定时器）打进来的假值，不是算法本体。p99.9 只丢
+	//   0.1% 的样本，几次抢占掀不动它，可以直接当验收指标写进报告。
+	// 精度：对数桶 12.5% 分辨率，且取桶下边界（偏保守），判断量级足够。
+	dFfP  = (double)PerfHistPct(fs.nHist, fs.nCount, 99.9) * dUsPerTick;
+	dTcP  = (double)PerfHistPct(ft.nHist, ft.nCount, 99.9) * dUsPerTick;
+	dVelP = (double)PerfHistPct(m_aPerfOwn[PERF_SLOT_VELLMS].nHist,
+	                            m_aPerfOwn[PERF_SLOT_VELLMS].nCount, 99.9) * dUsPerTick;
+	dTorP = (double)PerfHistPct(m_aPerfOwn[PERF_SLOT_TORLMS].nHist,
+	                            m_aPerfOwn[PERF_SLOT_TORLMS].nCount, 99.9) * dUsPerTick;
+	dWrP  = (double)PerfHistPct(m_aPerfOwn[PERF_SLOT_LMSWRAP].nHist,
+	                            m_aPerfOwn[PERF_SLOT_LMSWRAP].nCount, 99.9) * dUsPerTick;
+	// 包装本体没有独立直方图（= 包装层 − 两次 tick），p99.9 只能按 avg 之差近似
+	dAwP  = dWrP - dVelP - dTorP;
+	if (dAwP < 0.0) { dAwP = 0.0; }
+
+	m_Trace.Log(tlAlways, "PERF us  min/avg/p99.9/max  (n=%u)  可移植算法分段",
+		(unsigned)nBase);
+	m_Trace.Log(tlAlways, "  ffcalc   %7.2f /%7.2f /%7.2f /%8.2f  位置超前+速度前馈计算 x4",
+		dFfMin, dFfAvg, dFfP, dFfMax);
+	m_Trace.Log(tlAlways, "  torffcalc%7.2f /%7.2f /%7.2f /%8.2f  转矩前馈换算 x4",
+		dTcMin, dTcAvg, dTcP, dTcMax);
+	m_Trace.Log(tlAlways, "  vellms   %7.2f /%7.2f /%7.2f /%8.2f  速度 LMS",
+		dVelMin, dVelAvg, dVelP, dVelMax);
+	m_Trace.Log(tlAlways, "  torlms   %7.2f /%7.2f /%7.2f /%8.2f  转矩 LMS",
+		dTorMin, dTorAvg, dTorP, dTorMax);
+	m_Trace.Log(tlAlways, "  lmswrap  %7.2f /%7.2f /%7.2f /%8.2f  LMS 状态处理包装(本体)",
+		dAwMin, dAwAvg, dAwP, dAwMax);
+	// 合计的 p99.9 按「各段 p99.9 相加」给（与 max 同口径）：是上界，不是同拍实测
+	m_Trace.Log(tlAlways, "  sum      %7.2f /%7.2f /%7.2f /%8.2f  可移植算法合计",
+		dFfMin + dTcMin + dVelMin + dTorMin + dAwMin,
+		dFfAvg + dTcAvg + dVelAvg + dTorAvg + dAwAvg,
+		dFfP + dTcP + dVelP + dTorP + dAwP,
+		dFfMax + dTcMax + dVelMax + dTorMax + dAwMax);
+	m_Trace.Log(tlAlways, "  budget   %7.2f us per cycle  (max 含 1ms 级宿主抢占, 验收看 p99.9)",
+		(double)m_dtSec * 1.0e6);
+}
+#endif
 
 ///////////////////////////////////////////////////////////////////////////////
 // 按实验类型写入 SigFreq / SigAmp / SigOffset 初值
@@ -1042,10 +1290,17 @@ void CWASR_TC::ApplyExperimentDefaults(ExperimentType_T type)
 		break;
 
 	case ExperimentType_FeedCamTest:
-		// 送纸凸轮: SigOffset = 主轴线速度 [m/min] (默认 280, 2026-11-27 机台档;
-		// 首测想慢就自己改小), 送纸启停用 Status.bFeedStart (1=送, 0=停),
-		// SigFreq 回读凸轮相位; SigAmp 借作跳闸回显 (见 SpeedTestSequencer)
-		off = 280.0f;
+		// 送纸凸轮: SigOffset = 主轴线速度 [m/min], 启停用 Status.bFeedStart (1=送, 0=停)。
+		// SigFreq / SigAmp = 虚拟主轴正弦扰动 频率 [Hz] / 幅值 [mm/s 绝对值];
+		//   默认 0 = 不加扰动; 只对虚拟主轴有效。
+		//   频点表见 DistSweepTable.h（换频率只改那个文件）。
+		// ★ 对标 FAE 的两个锚点（2026-11-30 确认）：
+		//     100 m/min + SigAmp = 500 mm/s   (= 30%)
+		//     260 m/min + SigAmp = 260 mm/s   (= 6%)
+		//   下面默认给第一档（100 / 500），切 260 时把这两个数一起改。
+		freq = 0.0f;
+		amp  = 500.0f;
+		off  = 100.0f;
 		break;
 
 	case ExperimentType_Manual:
@@ -1110,6 +1365,25 @@ HRESULT CWASR_TC::CycleUpdate(ITcTask* ipTask, ITcUnknown* ipCaller, ULONG_PTR c
 {
 	m_counter++;
 
+#if PERF_MON_ENABLE
+	// 耗时统计预热: 首拍有初始化/缓存冷/分支预测未热, 这些样本会把 min 打低、
+	// max 打高, 不具代表性。预热期内照常累加, 预热结束那一拍统一丢掉重来。
+	if (m_nPerfWarmup > 0) {
+		m_nPerfWarmup--;
+		if (m_nPerfWarmup == 0) {
+			m_testSeq.feedSeq.resetPerf();
+			for (int i = 0; i < PERF_SLOT_OWN_CNT; i++) {
+				m_aPerfOwn[i].nMin   = 0;
+				m_aPerfOwn[i].nMax   = 0;
+				m_aPerfOwn[i].nSum   = 0;
+				m_aPerfOwn[i].nCount = 0;
+			}
+			m_nPerfLogAt = 0;      // 让 PerfLog 重新登记起始时刻
+			m_Trace.Log(tlAlways, "PERF: warmup done, sampling started");
+		}
+	}
+#endif
+
 	// CoE SDO 工具: 处理上一拍 ADS 请求的确认 / 超时 / 派发排队请求。
 	// 没有提交过读写时这里什么都不做, 也不会建 ADS 端口。
 	m_coeSdo.Poll(ipTask);
@@ -1150,10 +1424,34 @@ HRESULT CWASR_TC::CycleUpdate(ITcTask* ipTask, ITcUnknown* ipCaller, ULONG_PTR c
 	}
 
 	// 各驱动轴实际位置快照 [指令单位] (6064h, 送纸凸轮指令原点/跟随监视)
+	// ★ 2026-12-02 位置自然回绕：6064 是 int32，跨 2^31 会翻负。这里 unwrap，
+	//   得到单调递增的真实位置。写法与 PLC 侧 CServo::CalcPosOutU32 一致 ——
+	//   算正/反两个步长，取较短的那条作为本拍位移。
+	//   dFw + dRw 恒等于 2^32，必有一个 ≤ 2^31，所以"取短"永远等于真实方向，
+	//   不需要判阈值。单步最多 2.3 万 unit（0.54mm @260m/min），离 2^31 差 5 个数量级。
+	//   不做这一步的话，跨边界瞬间 actMm 跳 -10 万 mm：
+	//     · 二级阈值 200mm 立刻误跳闸
+	//     · 齿轮 feedCmdMm-actMm 全废，录的偏差不能看
+	//     · LMS 学到的是跳变而不是工况
 	for (int a = 0; a < SITE_AXIS_MAX; a++) {
-		m_afActPosUnits[a] = (m_apDrive[a] != NULL)
-		                     ? (double)m_apDrive[a]->Inputs->Position_actual_value
-		                     : 0.0;
+		if (m_apDrive[a] == NULL) {
+			m_afActPosUnits[a] = 0.0;
+			m_u32ActPosPrev[a] = 0;
+			m_dActPosAccum[a]  = 0.0;
+			continue;
+		}
+		{
+			const unsigned int u   = (unsigned int)m_apDrive[a]->Inputs->Position_actual_value;
+			const unsigned int dFw = u - m_u32ActPosPrev[a];   // 正向步长（uint32 回绕）
+			const unsigned int dRw = m_u32ActPosPrev[a] - u;   // 反向步长
+			if (dFw <= dRw) {
+				m_dActPosAccum[a] += (double)dFw;
+			} else {
+				m_dActPosAccum[a] -= (double)dRw;
+			}
+			m_u32ActPosPrev[a] = u;
+			m_afActPosUnits[a] = m_dActPosAccum[a];   // 单调值，永不回头
+		}
 	}
 
 	// 绝对位置清零 (P10-06): 放在监视之前, 让它先占 SDO 请求槽 ——
@@ -1174,6 +1472,10 @@ HRESULT CWASR_TC::CycleUpdate(ITcTask* ipTask, ITcUnknown* ipCaller, ULONG_PTR c
 	if (m_Status.Enable != 0 && m_prevEnable == 0 &&
 	    m_testSeq.mode == SpeedTestSequencer::IDLE) {
 		InitControl(m_dtSec);
+		// ILC: 重建凸轮后用新的凸轮总长 init（周期相同 → 保留已学的表；
+		//   换曲线/周期变了 → 内部自动清表重学）。非送纸凸轮实验时 getMaxCamLen=0，
+		//   ILC 的 getCorrectionMm 返回 0，安全不工作。
+		m_feedIlc.init(NULL, m_testSeq.feedSeq.getMaxCamLen());
 	}
 
 	// 输入: 速度指令 (Manual 时是上位机给的) / 转矩反馈 (驱动轴0)
@@ -1244,22 +1546,46 @@ HRESULT CWASR_TC::CycleUpdate(ITcTask* ipTask, ITcUnknown* ipCaller, ULONG_PTR c
 		const bool bLmsOwnsGain = (m_Status.bAutoVelFfGain != 0) &&
 		                          (m_Status.ExperimentType == ExperimentType_FeedCamTest);
 		if (!bLmsOwnsGain) {
-			g_cfgFeed.fVelFfGain      = (double)m_Status.VelFfGain;
+			// 防呆夹紧（2026-12-04）：越界值回写 Status，现场能看到输入弹回
+			g_cfgFeed.fVelFfGain = ClampParamToField(&m_Status.VelFfGain,
+				0.0, FEED_PARAM_VELFF_GAIN_MAX);
 		}
-		g_cfgFeed.fVelFfAccGainMs = (double)m_Status.VelFfAccGainMs;
-		g_cfgFeed.fLeadAccMs2     = (double)m_Status.LeadAccMs2;
+		g_cfgFeed.fVelFfAccGainMs = ClampParamToField(&m_Status.VelFfAccGainMs,
+			0.0, FEED_PARAM_VELFF_ACC_MS_MAX);
+		// 超前两项的上限由 CFeedLeadComp 自己在 updateParams/init 里夹
+		//（模块自带防呆，见 FeedLeadComp.h），这里只把 Status 也夹一次保证回显一致
+		g_cfgFeed.fLeadAccMs2     = ClampParamToField(&m_Status.LeadAccMs2,
+			0.0, FEED_LEAD_ACC_MS2_MAX);
 		g_cfgFeed.fMaxFollowErrMm = (double)m_Status.MaxFollowErrMm;
-		g_cfgFeed.fLeadTimeMs     = (double)m_Status.LeadTimeMs;
+		g_cfgFeed.fLeadTimeMs     = ClampParamToField(&m_Status.LeadTimeMs,
+			0.0, FEED_LEAD_TIME_MAX_MS);
 		// ---- 方案 C：转矩前馈 ----
 		// 转矩 LMS 真正接管时让路（让路条件与 LMS 块的 bAdaptOn 含实验类型判断一致，
 		// 与速度 LMS 同一约定）；Status.TorFfGain 此时只作学习种子。
 		const bool bTorLmsOwnsGain = (m_Status.bAutoTorFfGain != 0) &&
 		                             (m_Status.ExperimentType == ExperimentType_FeedCamTest);
 		if (!bTorLmsOwnsGain) {
-			g_cfgFeed.fTorFfGain      = (double)m_Status.TorFfGain;
+			g_cfgFeed.fTorFfGain = ClampParamToField(&m_Status.TorFfGain,
+				0.0, FEED_PARAM_TORFF_GAIN_MAX);
 		}
+		// 减速段 α 项折扣（2026-12-05）：只作用 Ka 项与 60B2，v 项不打折。
+		// 下限取 0.05 而不是 0：0 等于"减速段完全不补"，物理上不合理（会欠补冲不够），
+		// 现场真要关就直接填 1.0（等价老行为），别用 0 制造歧义。
+		g_cfgFeed.fDecelScale = ClampParamToField(&m_Status.DecelScale, 0.05f, 1.0f);
 		// 惯量比不在这里处理了（2026-11-26 起）：下方"SDO 自动读回 + 手填覆盖"块
 		// 统一负责，不再要求 bLiveTuning；手填 InertiaRatioN > 0 时无条件覆盖。
+	}
+
+	// ---- 一级跳闸阈值：Status.MaxFollowErrMm > 0 时**无条件**覆盖（2026-11-30）----
+	// 为什么不挂 bLiveTuning：那条总闸会同时把 VelFfGain / LeadTimeMs / LeadAccMs2
+	//   从数据区覆盖进来。只想改一个阈值，结果前馈和超前补偿被数据区的 0 悄悄关掉，
+	//   现场根本查不出来（扫频前就踩到这个坑）。
+	// 语义与 bLiveTuning 路径保持一致：
+	//   > 0 → 用这个值；= 0 → 保持编译期初值（**不是**"关闭"）。
+	//   想关掉一级保护（虚拟主轴下不冻结主轴，只留二级 200mm 兜底），
+	//   就把这里写大（比如 500），让它永远到不了，而不是写 0。
+	if (m_Status.MaxFollowErrMm > 0.0f) {
+		g_cfgFeed.fMaxFollowErrMm = (double)m_Status.MaxFollowErrMm;
 	}
 
 	// ---- 自动停圈数（2026-11-25，**不挂在 bLiveTuning 下**）----
@@ -1334,10 +1660,20 @@ HRESULT CWASR_TC::CycleUpdate(ITcTask* ipTask, ITcUnknown* ipCaller, ULONG_PTR c
 	// 那时看 FeedMasterPhase 即可）
 	m_Status.MasterSource  = m_testSeq.feedUseExtMaster ?
 		(unsigned char)1 : (unsigned char)0;
+
+	// 电子齿轮请求开关（2026-12-01）：每拍刷给序列器，序列器在"未送纸"时锁存生效
+	m_testSeq.feedGearOnly = (m_Status.bGearOnly != 0);
 	m_Status.MasterPos6064 = (m_pMasterServo != NULL) ?
 		m_pMasterServo->Inputs->Position_actual_value : 0;
 	m_Status.MasterPhaseMm = (float)m_masterEnc.getPhaseMm();
 	m_Status.MasterVelMmS  = (float)m_masterEnc.getVelMmS();
+
+	// ---- 算法旁路开关（2026-12-01，任务总时间 A/B 测量用）----
+	// 1 = 位置超前/速度前馈/转矩前馈/LMS 全部旁路（纯凸轮，PLC 原生就有的部分），
+	// 0 = 正常（默认）。下传给序列器（计算整段跳过），本层两个 LMS 的
+	// bAdaptOn/bTorOn 也用它让路（见下方 LMS 块）。
+	const bool bAlgoDis = (m_Status.bFeedAlgoDisable != 0);
+	m_testSeq.feedAlgoDisable = bAlgoDis;
 
 	// 送纸凸轮换算 (feedMmToUnit[]) 只由 InitControl 写: 构造/换形态/首拍/
 	// Enable 上升沿各一次。这里不再每拍重算一遍 —— 同一公式写两处,
@@ -1347,14 +1683,90 @@ HRESULT CWASR_TC::CycleUpdate(ITcTask* ipTask, ITcUnknown* ipCaller, ULONG_PTR c
 	                 drvAllReady,
 	                 &m_Status.SigFreq, &m_Status.SigAmp, &m_Status.SigOffset,
 	                 &m_Status.bFeedStart, m_afActPosUnits);
+#if PERF_MON_ENABLE
+	// 定时汇总（内部判间隔，未到点只读一次计时源，开销 ~20ns）
+	PerfLog();
+#endif
+	// 主轴正弦扰动回显（2026-11-30）：只在"实际生效值"变化时打一行。
+	// 为什么需要：SigAmp/SigFreq 现在是**输入**，界面上写 5% 但如果被上限夹住、
+	//   或线速度档变了（幅值按 % 折算），实际注入的是另一个值 —— 不开 Scope
+	//   也能确认"扰动到底加没加上、加了多大"。停送/清零也会打一行 off。
+	{
+		static double  s_dDistLogAmp = -1.0;
+		static double  s_dDistLogHz  = -1.0;
+		static uint8_t s_uDistLogIgn = 0xFF;
+		static uint8_t s_uDistLogPt  = 0xFF;
+		static uint8_t s_uDistLogN   = 0xFE;
+		double  dDAmp = m_testSeq.feedDistAmpMmS;
+		double  dDHz  = m_testSeq.feedDistHz;
+		uint8_t uIgn  = m_testSeq.feedDistIgnored;
+		uint8_t uPt   = m_testSeq.feedDistSweepIdx;
+		uint8_t uN    = m_testSeq.feedDistSweepN;
 
+		// 扫频档位提示（只打一次/档）：现场按 Trace 时间戳切录波数据，不用去数秒。
+		// 首档顺便把整轮预算打出来（N × 驻留），方便安排采集窗口。
+		// 只在送纸中提示：停送时序列器会把档位复位到第 1 档，
+		// 不判 bFeedStart 的话收尾那一拍会再打一遍 "point 1/N"，看着像又启动了。
+		if ((uN != 0) && (uIgn == 0) && (m_Status.bFeedStart != 0) &&
+		    ((uPt != s_uDistLogPt) || (uN != s_uDistLogN))) {
+			s_uDistLogPt = uPt;
+			s_uDistLogN  = uN;
+			m_Trace.Log(tlAlways,
+				"FEED_DIST_SWEEP: point %u/%u  freq=%.2f Hz  dwell=%.1f s",
+				(unsigned)(uPt + 1), (unsigned)uN,
+				(double)m_Status.SigFreq, m_testSeq.feedDistDwellS);
+			// 首档提醒一次：LMS 在学的话，各档的前馈增益会一档一档漂移，
+			// 幅值响应就不可比了（每次测量的"控制器"不是同一个）。
+			// 扫频测频响请把这两个都置 0，让每一档用同一套参数。
+			if ((uPt == 0) &&
+			    ((m_Status.bAutoVelFfGain != 0) || (m_Status.bAutoTorFfGain != 0))) {
+				m_Trace.Log(tlAlways,
+					"FEED_DIST_SWEEP: WARNING - LMS 正在学 (VelFf=%u TorFf=%u), "
+					"各档前馈增益会漂移, 频响不可比; 扫频前请置 0",
+					(unsigned)m_Status.bAutoVelFfGain,
+					(unsigned)m_Status.bAutoTorFfGain);
+			}
+		}
+
+		// 主轴源不支持（真实编码器主轴）时明确喊一声：扰动被忽略了。
+		// 这种"看起来配了、实际没生效"的静默失败最费现场时间。
+		if (uIgn != s_uDistLogIgn) {
+			s_uDistLogIgn = uIgn;
+			if (uIgn != 0) {
+				m_Trace.Log(tlAlways,
+					"FEED_DIST: IGNORED - 当前主轴源为真实编码器 (MASTER_SRC_ENCODER), "
+					"正弦扰动只能加在虚拟主轴上; 要扫频请按 MASTER_SRC_VIRTUAL 编译");
+			}
+		}
+		if ((dDAmp != s_dDistLogAmp) || (dDHz != s_dDistLogHz)) {
+			s_dDistLogAmp = dDAmp;
+			s_dDistLogHz  = dDHz;
+			if (dDAmp != 0.0) {
+				double dLine = (double)m_Status.SigOffset;      // 当前线速度 [m/min]
+				double dPct  = (dLine > 0.0)
+				             ? (dDAmp * 60.0 / (dLine * 1000.0) * 100.0) : 0.0;
+				m_Trace.Log(tlAlways,
+					"FEED_DIST: amp=%.1f mm/s (%.2f%% @ %.0f m/min), freq=%.2f Hz",
+					dDAmp, dPct, dLine, dDHz);
+			} else {
+				m_Trace.Log(tlAlways, "FEED_DIST: off");
+			}
+		}
+	}
 	// 送纸凸轮监视量上 ADS (Scope 直接录): 主轴相位 [mm] +
 	// 跟随偏差双单位 (指令单位=同事对接口径, mm=工艺口径)
 	// 另有「相对凸轮理论曲线的偏差」(理想-实际)：评价超前补偿效果看这个，
 	// 跟随偏差(指令-实际)在开超前后恒等于超前量，不能用于评价
 	{
 		FEED_MONITOR_T mon;
-		m_testSeq.feedSeq.getMonitor(&mon);
+		// 电子齿轮模式下监视量来自齿轮分支（速比 1 跟主轴，无凸轮曲线）
+		if (m_testSeq.feedGearMode) {
+			mon = m_testSeq.feedGearMon;
+		} else {
+			m_testSeq.feedSeq.getMonitor(&mon);
+		}
+		// 主轴实际速度（相位差分，凸轮/齿轮通用）：扫频录波形用
+		m_Status.FeedMasterVelMmS = (float)mon.fMasterVelMmS;
 		m_Status.FeedMasterPhase = mon.fMasterPhase;
 		// 轴号 -> 槽位号: 名字里带 Axis 却查不到是哪台驱动器, 靠这张表对上号
 		// (现在对拖是 Servo1~4, 所以轴0 = 槽位1; 上位机/同事看变量时先看这里)
@@ -1375,6 +1787,13 @@ HRESULT CWASR_TC::CycleUpdate(ITcTask* ipTask, ITcUnknown* ipCaller, ULONG_PTR c
 			&m_Status.Axis0IdealErr, &m_Status.Axis1IdealErr,
 			&m_Status.Axis2IdealErr, &m_Status.Axis3IdealErr
 		};
+		// IdealErr 的 mm 口径（2026-12-01）：老通道乘了换算是 counts，
+		// 评价超前/前馈效果用这个 mm 的（与 FollowErrMm 同单位可直接对比）
+		// 注意字段是 float（REAL），指针表用 float*（编译器不认 float*→double*）
+		float* apIdealErrMm[SITE_AXIS_MAX] = {
+			&m_Status.Axis0IdealErrMm, &m_Status.Axis1IdealErrMm,
+			&m_Status.Axis2IdealErrMm, &m_Status.Axis3IdealErrMm
+		};
 		for (int i = 0; i < SITE_AXIS_MAX; i++) {
 			// 每轴各自的换算 (轴电机不同则不同; 未接的轴为 0 -> 监视量也 0)
 			double fMmToUnit = m_testSeq.feedMmToUnit[i];
@@ -1382,6 +1801,7 @@ HRESULT CWASR_TC::CycleUpdate(ITcTask* ipTask, ITcUnknown* ipCaller, ULONG_PTR c
 			*apFollowErrMm[i] = mon.afFollowErr[i];
 			*apFollowErr[i]   = mon.afFollowErr[i] * fMmToUnit;
 			*apIdealErr[i]    = mon.afIdealErr[i] * fMmToUnit;
+			*apIdealErrMm[i]  = (float)mon.afIdealErr[i];
 		}
 	// 自动停圈数回显（只读）：本次启动已完成几个完整凸轮循环。
 	// 现场核对采集长度用：AutoStopCycles=10，这里跳到 10 就说明该停了。
@@ -1408,9 +1828,14 @@ HRESULT CWASR_TC::CycleUpdate(ITcTask* ipTask, ITcUnknown* ipCaller, ULONG_PTR c
 	//     （与在线调参的"保持最后值"语义一致）；
 	//     想回手调：改 Status.VelFfGain 下一拍生效，或重新下载回编译初值。
 	//   重新学习: 把 bAutoVelFfGain 置 0 再置 1（reset 会重新取种子）。
+#if PERF_MON_ENABLE
+	// LMS 状态处理包装层计时（含两次 tick；包装本体 = 本项 − 两个 tick，打印时倒推）
+	unsigned long long tPerfLmsWrap = PerfTickNow();
+#endif
 	{
 		const bool bAdaptOn = (m_Status.bAutoVelFfGain != 0) &&
-		                      (m_Status.ExperimentType == ExperimentType_FeedCamTest);
+		                      (m_Status.ExperimentType == ExperimentType_FeedCamTest) &&
+		                      !bAlgoDis;
 		// 开关同步给学习器（关闭时状态归 OFF；reset 时会被重新打开）
 		m_feedVelAdapt.setEnable(bAdaptOn);
 		if (bAdaptOn && !m_bFeedVelAdaptWasOn) {
@@ -1431,11 +1856,18 @@ HRESULT CWASR_TC::CycleUpdate(ITcTask* ipTask, ITcUnknown* ipCaller, ULONG_PTR c
 			                     (m_apDrive[nAx] != NULL) &&
 			                     (m_testSeq.feedMmToUnit[nAx] > 0.0);
 			if (bDataOk) {
-				m_feedVelAdapt.tick(mon.nState == FEED_CAM_RUN,
+#if PERF_MON_ENABLE
+				unsigned long long tPerfVel = PerfTickNow();
+#endif
+				m_feedVelAdapt.tick((mon.nState == FEED_CAM_RUN) && !m_testSeq.feedGearMode,
 				                    m_testSeq.feedSeq.getDoneCycles(),
-				                    mon.afFollowErr[nAx],
+				                    mon.afIdealErr[nAx],
 				                    mon.afVelFfMm[nAx],
-				                    mon.afAccAxisMm[nAx]);
+				                    mon.afAccAxisMm[nAx],
+				                    (double)m_dtSec);
+#if PERF_MON_ENABLE
+				PerfAccum(PERF_SLOT_VELLMS, PerfTickNow() - tPerfVel);
+#endif
 			}
 			g_cfgFeed.fVelFfGain = m_feedVelAdapt.getGain();
 			// 每拍把 LMS 当前增益回写 VelFfGain（2026-11-26）：
@@ -1445,12 +1877,22 @@ HRESULT CWASR_TC::CycleUpdate(ITcTask* ipTask, ITcUnknown* ipCaller, ULONG_PTR c
 			//   bAutoVelFfGain、改完再开（重新学习 = 从新种子起步）。
 			m_Status.VelFfGain = (float)m_feedVelAdapt.getGain();
 			// 收敛瞬间记一条日志（学习中->冻结只发生一次）
+			// ★ 要区分两种"冻结"（2026-12-04 用户实测确认）：
+			//   真收敛 = 增益停在区间内部；
+			//   撞上限 = 步长被 fGainMax 夹成 0，冻结判据照样满足 —— 它不是最优点，
+			//     是"还想往上但被限幅"。1ms/280 下 g 就撞 1.5，剩余残差靠 LeadTimeMs 补。
 			const uint8_t nSt = (uint8_t)m_feedVelAdapt.getState();
 			if (nSt == 2 && m_nFeedVelAdaptPrevState == 1) {
-				m_Trace.Log(tlAlways,
-					"FEED_LMS: converged, gain=%g (theta=%g, %d cycles)",
-					m_feedVelAdapt.getGain(), m_feedVelAdapt.getTheta(),
-					m_feedVelAdapt.getCyclesLearned());
+				if (m_feedVelAdapt.isGainAtLimit()) {
+					m_Trace.Log(tlAlways,
+						"FEED_LMS: FROZEN AT LIMIT gain=%g (max=%g) - 不是收敛值, 剩余残差用 LeadTimeMs 补",
+						m_feedVelAdapt.getGain(), m_feedVelAdapt.getGainMaxCfg());
+				} else {
+					m_Trace.Log(tlAlways,
+						"FEED_LMS: converged, gain=%g (theta=%g, %d cycles)",
+						m_feedVelAdapt.getGain(), m_feedVelAdapt.getTheta(),
+						m_feedVelAdapt.getCyclesLearned());
+				}
 			}
 			m_nFeedVelAdaptPrevState = nSt;
 		} else {
@@ -1468,6 +1910,9 @@ HRESULT CWASR_TC::CycleUpdate(ITcTask* ipTask, ITcUnknown* ipCaller, ULONG_PTR c
 	//   1) 前置条件：速度 LMS 已收敛冻结（VelFfAdaptState=2）或速度增益手动
 	//      定好（bAutoVelFfGain=0）——速度增益还在学的时候残差扣除是脏的，
 	//      转矩 LMS 等它收敛（bTorOn 不置位，TorFfAdaptState 保持 0）。
+	//      ★ 2026-12-07：残差扣除已改用独立标定参数 fVelFfEffA/fKvPosLoop，
+	//        不再依赖速度 LMS 的 θ̂，所以手动档也不需要"速度 LMS 学过一轮"
+	//        （此前为防 θ̂=1.0 假值加的 getCyclesLearned()>0 保护已随 θ̂ 一起移除）。
 	//   2) 特有红线 4：本圈 60B2 顶过限幅（|feedTorFf| ≥ 98% 限幅）整圈不学。
 	// 种子取 Status.TorFfGain（>0 时），学习期间每拍回写 TorFfGain。
 	{
@@ -1475,12 +1920,13 @@ HRESULT CWASR_TC::CycleUpdate(ITcTask* ipTask, ITcUnknown* ipCaller, ULONG_PTR c
 		                         (m_Status.bAutoVelFfGain == 0);
 		const bool bTorOn = (m_Status.bAutoTorFfGain != 0) &&
 		                    (m_Status.ExperimentType == ExperimentType_FeedCamTest) &&
-		                    bVelSettled;
+		                    bVelSettled && !bAlgoDis;
 		m_feedTorAdapt.setEnable(bTorOn);
 		if (bTorOn && !m_bFeedTorAdaptWasOn) {
 			const double fSeed = (m_Status.TorFfGain > 0.0f) ?
 				(double)m_Status.TorFfGain : g_cfgFeed.fTorFfGain;
 			m_feedTorAdapt.reset(fSeed);
+			m_nFeedTorSatDropPrev = 0;   // 降档计数也清零（reset 里 m_nSatDropCycles 已清 0，对齐）
 			m_Trace.Log(tlAlways,
 				"FEED_LMS: tor-FF enabled, seed gain=%g (learning axis %d)",
 				m_feedTorAdapt.getGain(), m_feedTorAdapt.getLearnAxis());
@@ -1493,21 +1939,42 @@ HRESULT CWASR_TC::CycleUpdate(ITcTask* ipTask, ITcUnknown* ipCaller, ULONG_PTR c
 			                     (m_apDrive[nAx] != NULL) &&
 			                     (m_testSeq.feedMmToUnit[nAx] > 0.0);
 			if (bDataOk) {
-				// 残差扣除的速度项：(1−θ̂·g)·v/Kv（θ̂ 来自速度 LMS 当前估计）
-				const double fKv = m_feedVelAdapt.getKv();
+				// 残差扣除的速度项：(1−a·g)·v/Kv。
+				// ★ 2026-12-07 根治 θ̂ 污染：a 和 Kv 改用独立标定参数
+				//   (FeedConfig.fVelFfEffA / fKvPosLoop，1ms 实测 0.5 / 248)，
+				//   不再借速度 LMS 的 θ̂/getKv——θ̂ 学的是"使 θ̂·g=1 的值"
+				//   （解不唯一），撞上限时 θ̂=1/GainMax 是假值，会少扣速度项
+				//   ≈4.7mm；getKv()=47.8 是 LMS 内部标定，比真实 248 小 5 倍，
+				//   会算出 24mm 而非 4.7mm。改用标定参数后，残差扣除与
+				//   速度 LMS 是否收敛、是否撞上限彻底解耦。
 				const double fVelPart =
-					(1.0 - m_feedVelAdapt.getTheta() * g_cfgFeed.fVelFfGain) *
-					mon.afVelFfMm[nAx] / fKv;
+					(1.0 - g_cfgFeed.fVelFfEffA * g_cfgFeed.fVelFfGain) *
+					mon.afVelFfMm[nAx] / g_cfgFeed.fKvPosLoop;
 				// 特有红线 4 的判据：60B2 输出顶到限幅的 98%
 				const bool bSat = (m_testSeq.feedTorFfLim > 0.0) &&
 					(fabs(m_testSeq.feedTorFf[nAx]) >= 0.98 * m_testSeq.feedTorFfLim);
-				m_feedTorAdapt.tick(mon.nState == FEED_CAM_RUN,
+#if PERF_MON_ENABLE
+				unsigned long long tPerfTor = PerfTickNow();
+#endif
+				m_feedTorAdapt.tick((mon.nState == FEED_CAM_RUN) && !m_testSeq.feedGearMode,
 				                    m_testSeq.feedSeq.getDoneCycles(),
-				                    mon.afFollowErr[nAx], fVelPart,
-				                    mon.afAccAxisMm[nAx], bSat);
+				                    mon.afIdealErr[nAx], fVelPart,
+				                    mon.afAccAxisMm[nAx], bSat,
+				                    (double)m_dtSec);
+#if PERF_MON_ENABLE
+				PerfAccum(PERF_SLOT_TORLMS, PerfTickNow() - tPerfTor);
+#endif
 			}
 			g_cfgFeed.fTorFfGain = m_feedTorAdapt.getGain();
 			m_Status.TorFfGain   = (float)m_feedTorAdapt.getGain();
+			// 饱和降档提示（2026-12-07）：60B2 顶限幅时 TF 被自动往回拉，
+			// 现场看到 TF 自己往下掉就是这个，不是 bug。每圈最多打一条。
+			if (m_feedTorAdapt.getSatDropCycles() != m_nFeedTorSatDropPrev) {
+				m_nFeedTorSatDropPrev = m_feedTorAdapt.getSatDropCycles();
+				m_Trace.Log(tlAlways,
+					"FEED_LMS: tor-FF 60B2 saturated, drop TF to %.3f (seed too big? #%d)",
+					m_feedTorAdapt.getGain(), m_nFeedTorSatDropPrev);
+			}
 			// 收敛瞬间记一条日志
 			const uint8_t nStT = (uint8_t)m_feedTorAdapt.getState();
 			if (nStT == 2 && m_nFeedTorAdaptPrevState == 1) {
@@ -1525,7 +1992,43 @@ HRESULT CWASR_TC::CycleUpdate(ITcTask* ipTask, ITcUnknown* ipCaller, ULONG_PTR c
 		m_Status.TorFfAdaptState = bTorOn ?
 			(unsigned char)m_feedTorAdapt.getState() : (unsigned char)0;
 	}
+#if PERF_MON_ENABLE
+	PerfAccum(PERF_SLOT_LMSWRAP, PerfTickNow() - tPerfLmsWrap);
+#endif
 }
+
+	// ---- ILC 迭代学习补偿（2026-12-02，吃超前+LMS+前馈之后的周期残余）----
+	// 学习前提（挂载层把门）：速度/转矩 LMS 都已收敛冻结或手动关闭 —— 否则残余是
+	//   移动靶，ILC 永远学不准。齿轮模式不学（没有凸轮周期，且相位口径不同）。
+	{
+		const bool bVelSettled = (m_feedVelAdapt.getState() == 2) ||
+		                         (m_Status.bAutoVelFfGain == 0);
+		const bool bTorSettled = (m_feedTorAdapt.getState() == 2) ||
+		                         (m_Status.bAutoTorFfGain == 0);
+		const bool bIlcLearn = bVelSettled && bTorSettled;
+
+		m_feedIlc.setEnable(m_Status.bFeedIlcEnable != 0);
+		if (!m_testSeq.feedGearMode) {
+			FEED_MONITOR_T monIlc;
+			m_testSeq.feedSeq.getMonitor(&monIlc);
+			m_feedIlc.tick(monIlc.fCamX, monIlc.afIdealErr,
+			               (monIlc.nState == FEED_CAM_RUN),
+			               m_testSeq.feedSeq.getDoneCycles(),
+			               (double)m_dtSec, bIlcLearn);
+		}
+		// 收敛瞬间记一条日志（学习中->已收敛只发生一次）
+		const uint8_t nStIlc = (uint8_t)m_feedIlc.getState();
+		if (nStIlc == 2 && m_nFeedIlcPrevState == 1) {
+			m_Trace.Log(tlAlways,
+				"FEED_ILC: converged, maxCorr=%.2f mm (%d cycles)",
+				m_feedIlc.getTableMaxAbsMm(), m_feedIlc.getCyclesLearned());
+		}
+		m_nFeedIlcPrevState = nStIlc;
+		// 回显
+		m_Status.FeedIlcState     = (unsigned char)m_feedIlc.getState();
+		m_Status.FeedIlcMaxCorrMm = (float)m_feedIlc.getTableMaxAbsMm();
+		m_Status.FeedIlcCycles    = (unsigned short)m_feedIlc.getCyclesLearned();
+	}
 
 	// 驱动侧运行模式 (输出): 8 = CSP, 9 = CSV, 10 = CST
 	m_Status.Driver_Modes_of_operation = (char)DriveModeCode(m_testSeq.driveMode);
@@ -1546,6 +2049,49 @@ HRESULT CWASR_TC::CycleUpdate(ITcTask* ipTask, ITcUnknown* ipCaller, ULONG_PTR c
 		}
 		DriveOutput_Run(pServo, a, spdCmd, m_abOpDrive[a]);
 		ApplyGearRatioOutputs(pServo);
+	}
+
+	// ---- 主轴速度输出（2026-11-27 "实体虚轴"模式 / 2026-11-28 加 T 型斜坡）----
+	// bMasterDrive=1 且 Enable 且送纸凸轮实验：CSV 目标速度 = SigOffset[m/min]
+	//   折算 60FFh 指令单位/s（与 DriveOutput_Run 的 CSV 分支同口径），
+	//   限幅到线速度上限对应值（防误写大值飞车）。
+	// 斜坡（2026-11-28）：使能起步若阶跃给满速（280m/min≈1177rpm），速度环
+	//   满转矩硬冲、机械大抖动。这里按 MASTER_RAMP_ACC_MMPS2 限速爬坡
+	//   （T 型曲线，只限加速度不限 jerk）；
+	//   非驱动态斜坡值跟踪实测速度——随时从实测值起步，重开不"先刹车再加速"。
+	if (m_pMasterServo != NULL) {
+		const double fScale = (1000.0 / 60.0) *
+			(MASTER_ENC_COUNTS_PER_REV / MASTER_ENC_MM_PER_REV);
+		const bool bDriveActive = (m_Status.bMasterDrive != 0) &&
+			(m_Status.Enable != 0) &&
+			(m_Status.ExperimentType == ExperimentType_FeedCamTest);
+		// 实测主轴速度（指令单位/s）：斜坡的种子与跟踪基准
+		const double fActVelUnit = m_masterEnc.getVelMmS() *
+			(MASTER_ENC_COUNTS_PER_REV / MASTER_ENC_MM_PER_REV);
+		LONG nOutVel = 0;
+		if (!bDriveActive) {
+			m_fMasterVelCmdUnit = fActVelUnit;   // 跟踪实测，下次平滑起步
+		} else {
+			double fTarget = (double)m_Status.SigOffset * fScale;
+			const double fVelMax = g_cfgFeed.fMaxLineSpeedMMin * fScale;
+			if (fTarget >  fVelMax) { fTarget =  fVelMax; }
+			if (fTarget < -fVelMax) { fTarget = -fVelMax; }
+			const double fStep = MASTER_RAMP_ACC_MMPS2 *
+				(MASTER_ENC_COUNTS_PER_REV / MASTER_ENC_MM_PER_REV) *
+				(double)m_dtSec;
+			const double fDelta = fTarget - m_fMasterVelCmdUnit;
+			if (fDelta >  fStep) { m_fMasterVelCmdUnit += fStep; }
+			else if (fDelta < -fStep) { m_fMasterVelCmdUnit -= fStep; }
+			else { m_fMasterVelCmdUnit = fTarget; }
+			nOutVel = (LONG)m_fMasterVelCmdUnit;
+		}
+		m_pMasterServo->Outputs->Target_velocity = nOutVel;
+		m_pMasterServo->Outputs->Target_torque   = 0;
+		m_pMasterServo->Outputs->Velocity_offset = 0;
+		m_pMasterServo->Outputs->Torque_offset   = 0;
+		// 齿轮比照常下发（主轴跳过了 FillServoParams，这里 0→1 兜底，
+		// 防止 6091 被清成 0/0 让驱动器报参数错）
+		ApplyGearRatioOutputs(m_pMasterServo);
 	}
 
 	// 状态监视 (驱动轴0): 指令 / 两种速度反馈 / 伺服收到的转矩 / 转矩反馈
@@ -1778,10 +2324,23 @@ void CWASR_TC::CiA402_Update()
 		}
 	}
 
-	// 没接设备/主轴编码器槽位: 输出必须保持 0
-	// (未链接槽位输入恒 0, 不能留上次的 Controlword; 主轴只读输入不使能)
+	// 主轴槽位（2026-11-27 "实体虚轴"）：
+	//   bMasterDrive=1（测试模式）：当虚轴驱动——CSV(9) 按 SigOffset 线速度转，
+	//     6064 照旧被 MasterEnc 读作凸轮相位源，从轴跟的是实际位置不是指令。
+	//   bMasterDrive=0（生产模式）：只读不使能（下面清理循环保证输出恒 0）。
+	if (m_pMasterServo != NULL) {
+		bool bMasterEn = (m_Status.Enable != 0) && (m_Status.bMasterDrive != 0) &&
+		                 (m_Status.ExperimentType == ExperimentType_FeedCamTest);
+		int nSlotMaster = SlotOfServo(m_apServo, m_pMasterServo);
+		CiA402_Step(m_pMasterServo, bMasterEn, rising, m_aucCia402Step[nSlotMaster], 9);
+	}
+
+	// 没接设备/主轴只读模式槽位: 输出必须保持 0
+	// (未链接槽位输入恒 0, 不能留上次的 Controlword;
+	//  主轴驱动模式时归上面的 CiA402_Step 管, 这里不抢)
 	for (int i = 0; i < SITE_SLOT_MAX; i++) {
-		if (m_aucRole[i] == SLOT_ROLE_NONE || m_aucRole[i] == SLOT_ROLE_MASTER) {
+		if (m_aucRole[i] == SLOT_ROLE_NONE ||
+		    (m_aucRole[i] == SLOT_ROLE_MASTER && m_Status.bMasterDrive == 0)) {
 			m_apServo[i]->Outputs->Controlword = 0;
 			m_aucCia402Step[i] = 0;
 		}

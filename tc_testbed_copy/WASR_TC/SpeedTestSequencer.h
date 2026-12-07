@@ -19,8 +19,14 @@
 //                     叠加 PRBS (±SigAmp, 位速率 = SigFreq), 只输出激励序列,
 //                     不对频响做任何在线计算 (离线用录波数据做 FFT)。
 //   FeedCamTest       送纸凸轮: 伺服 CSP(8), 虚拟主轴相位驱动 4 条五次曲线凸轮,
-//                     SigOffset = 主轴线速度 [m/min], SigFreq 回读凸轮相位 [mm],
-//                     启停用 **bFeedStart** (1=送纸/续送, 0=停止), SigAmp 不用。
+//                     SigOffset = 主轴线速度 [m/min],
+//                     SigAmp = 主轴正弦扰动幅值 [mm/s 绝对] (0 = 不加扰动;
+//                              对标 100 m/min→500 mm/s、260 m/min→260 mm/s),
+//                     SigFreq = 扰动频率 [Hz]: FEED_DIST_SWEEP_ENABLE=0 时是用户输入,
+//                     =1 时自动扫频、SigFreq 变成当前频点回读 (每档驻留 DWELL_S 秒,
+//                     换档对齐凸轮圈末)。扰动**只对虚拟主轴有效** —— 真实主轴
+//                     由机械驱动, 没有注入入口 (会置 feedDistIgnored 并打 Trace)。
+//                     启停用 **bFeedStart** (1=送纸/续送, 0=停止)。
 //                     轴号≠槽位号: 对拖时轴0 在 Servo1, 对应关系见 Status.AxisNSlot。
 //
 // 注入信号统一口径: SigFreq [Hz] / SigAmp / SigOffset, 单位随实验:
@@ -29,7 +35,8 @@
 //   负载扫描:  SigOffset [0.1% 额定转矩] 是负载侧基准转矩, SigAmp 回读 [% 负载额定]
 //   位置环波形: SigAmp [指令单位], SigOffset [指令单位] (原点)
 //   PRBS:      SigAmp [rpm], SigOffset [rpm], SigFreq [Hz] 是 PRBS 位速率
-//   送纸凸轮:  SigOffset [m/min] 线速度, 启停走独立位 bFeedStart
+//   送纸凸轮:  SigOffset [m/min] 线速度, SigFreq [Hz]/SigAmp [mm/s] 是主轴正弦扰动,
+//              启停走独立位 bFeedStart
 //   SigFreq 在扫频类实验里是回读 (序列器写), 其余实验是用户输入。
 //
 // 驱动侧模式 driveMode: 0 = CSV(9) 伺服自带速度环 (其余实验与 Manual),
@@ -55,6 +62,8 @@
 #include "WASR_TCServices.h"
 // 实验激励参数宏
 #include "TestScriptConfig.h"
+// 模块级配置 (主轴源 / 扰动幅值上限 / 耗时统计等)
+#include "WASR_ControlConfig.h"
 // 频点表
 #include "TestScanTables.h"
 // 转矩扫频用的上位机速度环
@@ -63,6 +72,8 @@
 #include "FeedSequencer.h"
 #include "VirtualMaster.h"
 #include "LoadProfiler.h"
+// 转矩前馈换算（60B2 通道的纯计算类，与 LMS 同文件不耦合）
+#include "TorFfAdapt.h"
 // 站点表: 送纸轴数上限 (SITE_AXIS_MAX)
 #include "SiteConfig.h"
 
@@ -225,6 +236,12 @@ struct SpeedTestSequencer
     CLoadProfiler  feedLoad;        // 负载谱 (v1 占位, bLoadSideEnable=false 不用)
     // mm→指令单位 换算系数, 每轴一份 (轴电机不同则不同, 0 = 未挂载)
     double feedMmToUnit[SITE_AXIS_MAX];
+    // 前馈方向系数, 每轴一份 (+1 正转 / -1 反转, 站点表 afFfDir)
+    // ★ 只乘在 60B1/60B2 输出上, 不碰位置通道(607A/6064/actMm):
+    //   机械上"电机反转 = 物料正走"的轴, 驱动器已把位置方向适配好
+    //   (否则飞车), 但维控反转参数不翻 60B1/60B2 这两路 offset →
+    //   前馈方向反, 电机被往反向推、位置环硬拉 → 大而不发散的偏差(实测 60mm)。
+    double feedFfDir[SITE_AXIS_MAX];
     // 进实验时各轴 6064h 实际位置 [指令单位] (指令原点, 防跳变)
     double feedActPos0[SITE_AXIS_MAX];
     double feedCmdMm[SITE_AXIS_MAX];// 本拍各轴位置指令 [mm]
@@ -264,8 +281,43 @@ struct SpeedTestSequencer
     // 二级（fMaxFollowErrStopMm）：报警 + 撤 bFeedStart，本轮自然走完不续送。
     // 挂载层（WASR_TC）每拍把这两个值抄进 Status 回显。
     uint8_t feedErrAlarm = 0;          // 0=正常 / 1=超一级继续跑 / 2=超二级已停送(含位置超限)
-    float   feedMaxFollowErrMm = 0.0f; // 本次启动最大 |跟随偏差| [mm]（重启清零）
+    float   feedMaxFollowErrMm = 0.0f; // 本次启动最大 |理想偏差| [mm]（重启清零）
     bool    feedStartWasOn = false;    // 上一拍 bFeedStart（上升沿清最大值用）
+
+    // ---- 电子齿轮模式（2026-12-01，bGearOnly）----
+    // 速比 1 直接跟主轴相位：无凸轮周期、无停等/加减速段、全程匀速，
+    //   专供扫频/扰动注入测试。与凸轮互斥：模式只在"未送纸"时允许切换
+    //   （运行中切 = 指令跳变 = 飞车）。607A 位置累积无圈末停等窗口，
+    //   ~48.9m 顶 int32 上限触发二级停送——高速长时间测试前留意。
+    bool   feedGearOnly = false;       // 请求开关（挂载层从 Status 每拍刷）
+    bool   feedGearMode = false;       // 实际生效（未送纸时才允许切换，运行中不跳变）
+    bool   feedGearPrevStart = false;  // 上一拍 bFeedStart（上升沿锁原点用）
+    bool   feedGearPrevValid = false;  // 相位解缠首拍基准已对齐
+    double feedGearPrevPhase = 0.0;    // 上一拍主轴相位
+    double feedGearPhase = 0.0;        // 解缠后的单调相位 [mm]
+    double feedGearOrigin = 0.0;       // 齿轮原点相位 [mm]（bFeedStart 上升沿锁存）
+    double feedGearVelMmS = 0.0;       // 主轴差分速度 [mm/s]
+    double feedGearAccMmS2 = 0.0;      // 主轴差分加速度 [mm/s²]
+    FEED_MONITOR_T feedGearMon = {};   // 齿轮模式的监视量（挂载层录波用）
+
+    // ---- 算法旁路开关（2026-12-01，任务总时间 A/B 测量用）----
+    // 挂载层每拍从 Status.bFeedAlgoDisable 刷进来：true = 位置超前 / 速度前馈 /
+    //   转矩前馈全部不计算、输出 0（纯凸轮 = PLC 原生就有的部分）。
+    //   与 LMS 的旁路（WASR_TC 侧 bAdaptOn 让路）配合构成完整 A/B。
+    bool feedAlgoDisable = false;
+
+    // ---- 转矩前馈换算耗时统计（2026-12-01）----
+    // 本层是机器侧（不移植），但 CTorFfCalc 是可移植模块，单独给它打一段。
+    // 注入与 FeedSequencer 同一个计时源，挂载层统一读数。
+    void setPerfTick(PFN_FEED_PERF_TICK pfn) { m_pfnPerfTick = pfn; }
+    void getPerfTorFfCalc(FEED_PERF_T* pOut) const { if (pOut) { *pOut = m_perfTorFfCalc; } }
+    void resetPerfTorFfCalc(void) { m_perfTorFfCalc.nMin = 0; m_perfTorFfCalc.nMax = 0;
+                                    m_perfTorFfCalc.nSum = 0; m_perfTorFfCalc.nCount = 0;
+                                    PerfHistClear(m_perfTorFfCalc.nHist); }
+private:
+    PFN_FEED_PERF_TICK m_pfnPerfTick = 0;   // 计时源（NULL = 不打点）
+    FEED_PERF_T        m_perfTorFfCalc = {0, 0, 0, 0};
+public:
 
     // ---- 送纸凸轮保护 (2026-11-23: 跟随偏差跳闸 + 主轴限速) ----
     // 为什么要有: 虚拟主轴是纯积分器 (VirtualMaster::tick 只做 phase += v*dt),
@@ -284,6 +336,31 @@ struct SpeedTestSequencer
     uint8_t feedTripAxis = 0;
     // 1 = 本拍 SigOffset 超 fMaxLineSpeedMMin 被夹紧 (已回写, 界面直接看到变小)
     uint8_t feedSpdClamped = 0;
+
+    // ---- 虚拟主轴正弦扰动 / 扫频（2026-11-30）----
+    //   SigFreq [Hz] = 频率；SigAmp [mm/s 绝对值] = 幅值（★ 不是百分比：
+    //   260 m/min 要 6% → 填 260；100 m/min 要 30% → 填 500）。
+    //   只对虚拟主轴有效，真实主轴(feedUseExtMaster)下强制 0。
+    //   下面两个是"本拍实际生效值"（夹紧后），挂载层每拍抄进 Trace 便于确认：
+    //   界面上写了 1500，实际可能是 1000，说明被上限夹了。
+    //   ★ 2026-12-01 起 FEED_DIST_SWEEP_ENABLE=0（手动定频），SigFreq 不再被表覆盖。
+    double feedDistAmpMmS = 0.0;    // 实际注入幅值 [mm/s]
+    double feedDistHz     = 0.0;    // 实际注入频率 [Hz]，0 = 未注入
+    // 自动扫频状态（FEED_DIST_SWEEP_ENABLE=1 时才动）：
+    //   T     = 本档已驻留时间 [s]（只算送纸中；换档对齐圈末，故实际多出 <1 圈）
+    //   Idx/N = 当前档号 / 总档数（N=0 表示手动定频或表为空；挂载层打 i/N 提示用）
+    //   Cycle = 上一拍的已完成圈数，用来识别"圈末"这个换档时刻
+    //   HzTab/N = 归一化后的频点表（排序/去重/裁掉超上限，见 BuildDistTable）
+    double  feedDistSweepT     = 0.0;
+    uint8_t feedDistSweepIdx   = 0;
+    uint8_t feedDistSweepN     = 0;
+    int     feedDistSweepCycle = 0;
+    double  feedDistDwellS     = 0.0;   // 当前档的驻留时间 [s]（固定或自适应，回显用）
+    double  feedDistHzTab[FEED_DIST_SWEEP_MAX];
+    uint8_t feedDistN          = 0;
+    // 1 = 用户给了扰动但当前主轴源不支持（真实编码器主轴），已忽略。
+    //   挂载层据此在 Trace 打一条明确提示 —— 否则现场调半天以为"扰动没效果"。
+    uint8_t feedDistIgnored = 0;
 
     // 停机
     float    lastSpdCmd;            // 上一拍速度指令 [rpm]
@@ -326,6 +403,17 @@ struct SpeedTestSequencer
     void SetTorFfAxis(int nAxis, double mmPerRev, double jMotor, double trated, double lim);
 
     /**
+     * 归一化主轴正弦扫频的频点表（Init 里调一次）
+     *
+     * 读 DistSweepTable.h 里的 g_afDistSweepHz[]，做四件事：
+     *   排序 / 去重 / 丢掉负数 / 裁掉 > FEED_DIST_FREQ_MAX_HZ，再截到 FEED_DIST_SWEEP_MAX。
+     * 为什么要归一化：表是手写的，换表时写乱序、写重、写超范围都很正常，
+     *   与其要求"必须从小到大"然后现场出错，不如一次排好 —— 表怎么改都不会跑飞。
+     * 结果放 feedDistHzTab[]/feedDistN，Update 里只用归一化结果。
+     */
+    void BuildDistTable();
+
+    /**
      * 写速度指令并记录 (停机斜坡从当前指令开始)
      * @param spdCmd 速度指令指针
      * @param v      速度指令 [rpm]
@@ -354,10 +442,13 @@ struct SpeedTestSequencer
      *                    送纸凸轮: 0 时冻结凸轮并让指令贴住实际位置 (见 FEED_CAM_TEST)
      *                    用上一拍状态即可 (CiA402_Update 在本函数之后跑)
      * @param sigFreq     m_Status.SigFreq [in/out] [Hz]: 波形/PRBS 实验为输入; 扫频/
-     *                    转矩扫频/负载扫描回读当前频率 (间隔段 0)
+     *                    转矩扫频/负载扫描回读当前频率 (间隔段 0);
+     *                    送纸凸轮 = 虚拟主轴正弦扰动频率 (输入, 0=关闭)
      * @param sigAmp      m_Status.SigAmp [in/out]: 幅值 (单位随实验, 见文件头);
      *                    负载扫描回读当前幅度 [% 负载额定]; 位置环波形超
-     *                    POSWAVE_TEST_AMP_MAX 时夹紧并回读
+     *                    POSWAVE_TEST_AMP_MAX 时夹紧并回读;
+     *                    送纸凸轮 = 扰动幅值 [mm/s 绝对] (输入, 0=关闭;
+     *                    超 1000 mm/s 或 50% 线速度时夹紧并回写)
      * @param sigOffset   m_Status.SigOffset [in/out]: 偏置 (单位随实验, 见文件头)
      * @param feedStart   m_Status.bFeedStart [in]: 送纸启动位 (1=送纸/续送, 0=停止)。
      *                    只在送纸凸轮实验里用; 原来是借 SigAmp 的上升沿当触发, 已废弃

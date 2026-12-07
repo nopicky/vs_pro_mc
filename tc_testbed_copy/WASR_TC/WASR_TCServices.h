@@ -382,10 +382,17 @@ typedef struct _WASR_TCStatus
 	//                  那时看 FeedMasterPhase 即可）。
 	// MasterVelMmS   : 主轴差分速度 [mm/s]（显示用，未滤波）。
 	// ---- 两级跳闸（2026-11-26，FAE 拍板：偏差大也要继续运行，真故障才停送）----
-	// FeedErrAlarm     : 0=正常 / 1=超一级阈值(fMaxFollowErrMm)继续跑(纯报警) /
-	//                    2=超二级阈值(fMaxFollowErrStopMm)已停送（本轮走完不续送）。
-	//                    ★ 虚拟主轴下一级仍保留"冻结主轴"老行为（虚轴开环会发散），
-	//                      只有真实主轴下才是纯报警——代码按 MASTER_SRC 分支。
+	// FeedErrAlarm     : 0=正常 / 1=超一级阈值但继续跑(纯报警) / 2=**已跳闸停机**
+	//                    ★ 2 的真实含义是"feedTrip 已置位"，来源有三种，不只有二级：
+	//                      ① 虚拟主轴下超一级(fMaxFollowErrMm) → 冻结主轴
+	//                         （虚轴是开环积分器，实测曾发散到 572km，一级必须硬停）
+	//                      ② 超二级(fMaxFollowErrStopMm) → 撤启动位，本轮不续送
+	//                      ③ 位置(607Ah)顶 int32 上限（仅 FEED_POS_WRAP_ENABLE=0 时）
+	//                    ★ 所以看到 2 而 FeedMaxFollowErr 只有 50 出头不是"数据不对"：
+	//                      那是虚轴下一级(默认 50)触发的，不是二级(默认 200)。
+	//                      只报警不停机(=1) 只会在真实主轴(MASTER_SRC_ENCODER)下出现
+	//                      （FAE 2026-11-26 拍板：物理主轴停不了也不该停）。
+	//                    ★ 2026-12-05 修正：原注释只写"2=超二级"，现场据此误判过。
 	// FeedMaxFollowErr : 本次启动以来 |跟随偏差| 最大值 [mm]（只读，重新启动清零）。
 	float MasterPhaseMm;
 	float MasterVelMmS;
@@ -410,6 +417,83 @@ typedef struct _WASR_TCStatus
 	unsigned char bAutoTorFfGain;
 	unsigned char TorFfAdaptState;
 	float AutoTorFfGain;
+
+	// ---- 理想偏差 mm 口径（2026-12-01）----
+	// 评价"指令超前/前馈补偿"效果必须用 IdealErr（理想-实际），不能用
+	// FollowErrMm（指令-实际，开超前后恒含超前量）。
+	// 老的 AxisNIdealErr 通道单位是指令单位（counts，同事对接口径，不动）；
+	// 这里补 mm 口径，名字上就和 FollowErrMm 对齐了。
+	// 两级跳闸与 LMS 自学习自 2026-12-01 起都基于这个口径（对超前透明）。
+	float Axis0IdealErrMm;
+	float Axis1IdealErrMm;
+	float Axis2IdealErrMm;
+	float Axis3IdealErrMm;
+
+	// ---- 主轴实际速度（2026-12-01，扫频录波形用）----
+	// 相位差分速度 [mm/s]，凸轮/齿轮两种模式通用（FeedSequencer 解缠差分 /
+	// 齿轮分支差分）。主轴相位/位置看 FeedMasterPhase（已有通道，解缠后的
+	// 单调相位）。与 MasterVelMmS 的区别：那个是主轴槽位编码器速度（仅
+	// ENCODER 构建有意义），这个两种构建都有值。
+	// ★ 位置讲究（2026-12-01）：REAL 必须排在 4 字节边界上。此前它落在 307
+	//   （bGearOnly 之后紧接），连同前面 4 个 IdealErrMm 一起全部错位 →
+	//   TwinCAT 把整个 Status 数据区判成 corrupt，写 bGearOnly 直接报
+	//   "invalid/corrupt data"。现在所有 REAL 连续排在前、USINT 开关统一收到
+	//   末尾，结构体大小 311 = ByteSize，零 padding。
+	float FeedMasterVelMmS;
+
+	// ---- 算法旁路开关（2026-12-01，任务总时间 A/B 测量用）----
+	// 0（默认）= 正常：位置超前 + 速度前馈 + 转矩前馈 + LMS 全开。
+	//   ★ 0 必须是"正常"：数据区下载后初值全 0，若 0 表示旁路，
+	//     忘记写值算法就被静默关掉，现场查不出来（本工程踩过的坑）。
+	// 1 = 全部旁路：Δpos=0、60B1=0、60B2=0、LMS 停学 —— 即"纯凸轮"，
+	//   PLC 原生就有的部分。任务页 Cpu 时间 开/关各测一次，
+	//   差值 = 可移植算法的真实总耗时（连缓存效应都包含，打点测不到这个）。
+	// ★ 只建议测量时用，生产必须保持 0。
+	unsigned char bFeedAlgoDisable;
+
+	// ---- 电子齿轮模式（2026-12-01，扫频/扰动注入测试专用）----
+	// bGearOnly = 0（默认）：凸轮模式（原行为）；
+	//           = 1      ：电子齿轮——4 轴速比 1 直接跟主轴相位，无凸轮周期、
+	//                      无停等/加减速段、全程匀速，主轴扰动（虚拟主轴正弦
+	//                      或真实机械波动）直接注入从轴链路。
+	//   模式只在"未送纸"时切换（运行中切 = 指令跳变 = 飞车），
+	//   运行中切换会在本轮走完后才生效。
+	//   ★ 607A 位置累积：无圈末停等窗口，命令持续累积 ~48.9m 顶 int32 上限
+	//     触发二级停送（280m/min 约 10.5s），高速长时间扫频前留意；
+	//     VD5E 模态轴验证后此限制解除。
+	//   LMS 自学习在齿轮模式下自动不学（没有凸轮周期/圈末）。
+	unsigned char bGearOnly;
+
+	// ---- 主轴驱动模式（2026-11-27，测试台架用"实体虚轴"）----
+	// bMasterDrive = 0（默认，生产模式）：主轴只读不使能——被滚筒拖着转，只读 6064。
+	//              = 1（测试模式）：主轴当"实体虚轴"驱动——CSV 按 SigOffset 线速度转，
+	//                从轴跟随它的 6064 实际位置（含真实伺服动态/速度纹波）。
+	//                台架没有真滚筒，就用这台电机替滚筒转。
+	//   ★ 只在 Enable=1 且送纸凸轮实验下生效；关 Enable 或置 0 → 主轴自然停。
+	//   ★ 6064 相位链路不受影响：生产/测试两种模式下 MasterEnc 读的都是实际值。
+	//   ★ 位置讲究（2026-12-01）：它原本排在 AutoTorFfGain 之后（288），
+	//     把后面 5 个 REAL 全部顶到非 4 字节边界，已挪到结构体最末。
+	unsigned char bMasterDrive;
+
+	// ---- ILC 迭代学习补偿（2026-12-02，FeedILC.h）----
+	// 吃"超前+前馈+LMS"之后仍周期重复的位置残余（加减速段形状/相位慢漂/偏心）。
+	// 效果：开机前几张纸不准，逐圈收敛，最后稳定无偏差。
+	// bFeedIlcEnable（开关，默认 0）：1 = 边学边用。学习前提：速度/转矩 LMS 已收敛
+	//   冻结或手动关闭（挂载层把门，否则残余是移动靶学不准）；齿轮模式不学。
+	// FeedIlcState（只读）：0=未使能 / 1=学习中 / 2=已收敛冻结。
+	// FeedIlcMaxCorrMm（只读）：表里最大修正量 mm（看学到的量级）。
+	// FeedIlcCycles（只读）：已学习圈数。
+	// DecelScale（2026-12-05，在线可调，需 bLiveTuning=1）：减速段 α 项折扣 0.3~1.0。
+	//   摩擦不对称：加速要 Jα+F、减速只要 Jα−F，同一增益加速调平后减速必过补。
+	//   1.0 = 不打折（老行为）；0.8 = 减速段 α 项给 8 折。只作用 Ka 项与 60B2 转矩前馈，
+	//   v 项不打折。扫参 1.0 / 0.85 / 0.7，看"减速段偏差均值≈0"且"停等回退最小"。
+	// ★ 字段顺序讲究：USINT(311) → REAL(312,4对齐) → REAL(316,4对齐)
+	//   → USHORT(320,2对齐) → USINT(322)，无中间空洞（12-01 的对齐坑教训）。
+	unsigned char  bFeedIlcEnable;
+	float          FeedIlcMaxCorrMm;
+	float          DecelScale;
+	unsigned short FeedIlcCycles;
+	unsigned char  FeedIlcState;
 } WASR_TCStatus, *PWASR_TCStatus;
 #pragma pack(pop)
 

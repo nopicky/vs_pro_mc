@@ -35,6 +35,9 @@
 #include "SiteConfig.h"
 #include "MotorSpec.h"
 
+// 模块级编译期参数 (含 PERF_MON_ENABLE: 分段耗时统计开关)
+#include "WASR_ControlConfig.h"
+
 // 实验序列器 (含转矩扫频速度环 MiniSpdLoop.h)
 #include "SpeedTestSequencer.h"
 
@@ -49,6 +52,10 @@
 // LMS 自动学转矩前馈增益 (2026-11-27, 方案 A: 分时+残差扣除法):
 // 纯数学模块, 前置条件是速度增益已定（速度 LMS 收敛或手调）
 #include "TorFfAdapt.h"
+
+// ILC 迭代学习补偿 (2026-12-02): 吃超前+LMS+前馈之后的周期残余。
+// 纯数学模块, 相位表经 compensationHook 被 FeedSequencer 查询（单向依赖）。
+#include "FeedILC.h"
 
 class CWASR_TC
 	: public ITComObject
@@ -153,6 +160,29 @@ protected:
 	 */
 	void AbsPosZeroRun();
 
+#if PERF_MON_ENABLE
+	/**
+	 * 分段耗时统计（2026-11-30 加，2026-12-01 重排为"只测可移植算法"）
+	 *
+	 * 测的是**执行时间**（不是任务周期 ~ITcTask::GetCycleTime），
+	 * OsQueryTickCount100Ns（100ns）打点。
+	 * 分段：
+	 *   位置超前+速度前馈计算 —— CFeedSequencer 内部（FEED_PERF_FFCALC）
+	 *   转矩前馈换算         —— SpeedTestSequencer 内部（m_perfTorFfCalc）
+	 *   VelFfAdapt / TorFfAdapt tick + LMS 状态处理包装 —— 本层包住
+	 * 不测：凸轮求值 / 相位解缠 / 虚拟主轴 / 状态机 / PDO 输出
+	 *   （PLC 原生已有，移植时不用我们的代码）
+	 * 输出：每 PERF_MON_LOG_MS 在 Trace 打一组（min/avg/max，单位 us）
+	 * 关闭：PERF_MON_ENABLE=0 → 不注入 tick 函数，内部打点分支全假
+	 *
+	 * ★ 测量前提见 WASR_ControlConfig.h 里 PERF_MON_ENABLE 那段注释
+	 *   （关 LMS / 用 AutoStopCycles 定整数圈 / 关掉 Scope 高频轮询）
+	 */
+	void PerfInit();
+	void PerfAccum(int nSlot, ULONG64 nTick);
+	void PerfLog(void);
+#endif
+
 	/**
 	 * 按实验类型写入 Status.SigFreq / SigAmp / SigOffset 初值
 	 * (程序启动与用户切换 ExperimentType 时调用; 之后用户可以随意调整)
@@ -195,7 +225,17 @@ protected:
 	// 各轴 mm→指令单位 换算只有一份: m_testSeq.feedMmToUnit[]
 	// (以前这里存过一份 m_afFeedMmToUnit, 只写不读 —— 两份副本迟早会不一致, 已删)
 	// 各轴 6064h 实际位置快照 [指令单位] (送纸凸轮指令原点/监视)
+	// ★ 2026-12-02 起这是 **unwrap 后的单调值**（不再是 6064 原始 int32）：
+	//   跨 2^31 边界时 raw 会翻负，这里靠下面两个成员做差分累加，保持连续。
+	//   位置自然回绕方案的另一半（另一半是 FeedPosWrapToLong），见 FeedConfig.h。
 	double   m_afActPosUnits[SITE_AXIS_MAX];
+	// 位置 unwrap（写法对齐 PLC CServo::CalcPosOutU32）：
+	//   m_u32ActPosPrev = 上一拍 6064 的**位模式**（按 uint32 存，不是有符号）
+	//   m_dActPosAccum  = 累计真实位置 [指令单位]（double，单调，不回头）
+	//   判据是"正/反两个步长取较短的那条"：dFw + dRw 恒等于 2^32，必有一个 ≤ 2^31，
+	//   所以正常采样下"取短"永远等于真实运动方向，不需要任何阈值常数。
+	unsigned int m_u32ActPosPrev[SITE_AXIS_MAX];
+	double       m_dActPosAccum[SITE_AXIS_MAX];
 	// CiA402 步号 (每槽位一份): 0=init, 1=ready-to-switch-on, 2=switched-on, 3=operation-enabled
 	uint8_t m_aucCia402Step[SITE_SLOT_MAX];
 	// 本拍各轴 Operation Enabled (CiA402_Update 写, 输出层读)
@@ -246,6 +286,31 @@ protected:
 	uint8_t m_zeroAxisOk;
 	// 累计成功次数 (回显到 Driver_SpdLoop_Ti 之外的 trace)
 	ULONG   m_zeroCount;
+#if PERF_MON_ENABLE
+	// ---- 分段耗时统计（2026-12-01 重排：只测可移植算法）----
+	// 测量范围 = 移植 PLC 要用到的部分：位置超前 + 速度前馈计算（FeedSequencer 侧
+	//   FEED_PERF_FFCALC）、转矩前馈换算（SpeedTestSequencer 侧 m_perfTorFfCalc）、
+	//   两个 LMS 及其状态处理包装（本层）。
+	// 不测：凸轮求值 / 相位解缠 / 虚拟主轴 / 状态机（PLC 原生已有，移植时不用我们的）。
+	enum {
+		PERF_SLOT_VELLMS  = 0,   // VelFfAdapt::tick（速度 LMS）
+		PERF_SLOT_TORLMS  = 1,   // TorFfAdapt::tick（转矩 LMS）
+		PERF_SLOT_LMSWRAP = 2,   // 两个 LMS 的状态处理包装总时长（含两次 tick；
+		                         //   包装本体 = 本项 − VELLMS − TORLMS，打印时倒推）
+		PERF_SLOT_OWN_CNT = 3
+	};
+	struct PERF_ACC_OWN_T {
+		ULONG64 nMin;
+		ULONG64 nMax;      // 保留：会被 1 ms 宿主抢占污染，验收看 p99.9
+		ULONG64 nSum;
+		ULONG   nCount;
+		unsigned int nHist[PERF_HIST_N];   // p99.9 对数直方图（PerfHist.h）
+	};
+	PERF_ACC_OWN_T m_aPerfOwn[PERF_SLOT_OWN_CNT];
+	double  m_dPerfFreq;    // 计时源频率 [counts/s]（100ns 计数 → 1e7）；us = tick * 1e6 / freq
+	ULONG64 m_nPerfLogAt;   // 下一次输出的时刻 [同一计时源 tick]
+	ULONG   m_nPerfWarmup;  // 剩余预热拍数（不计入统计）
+#endif
 	// 上一次的 ExperimentType (-1 = 还没初始化过)
 	int m_lastExperimentType;
 	// ---- LMS 自动学速度前馈增益 (2026-11-26) ----
@@ -260,8 +325,16 @@ protected:
 	ServoIO* m_pMasterServo;
 	// 相位换算器 (MasterEnc.h: 6064 → 凸轮周期相位, 纯数学)
 	CMasterEnc m_masterEnc;
+	// 主轴 CSV 速度指令的当前斜坡值 [指令单位/s]（T 型爬坡，2026-11-28）：
+	// 驱动态按 MASTER_RAMP_ACC_MMPS2 逼近目标；非驱动态跟随实测速度
+	// （随时从实测值起步，重开不"先刹车再加速"）
+	double m_fMasterVelCmdUnit;
 	// ---- LMS 自动学转矩前馈增益 (2026-11-27, 方案 A) ----
 	bool    m_bFeedTorAdaptWasOn;
 	uint8_t m_nFeedTorAdaptPrevState;
+	int     m_nFeedTorSatDropPrev;   /* 上次回显的饱和降档圈数（变了就打一条日志） */
 	CTorFfAdapt m_feedTorAdapt;
+	// ---- ILC 迭代学习补偿 (2026-12-02) ----
+	uint8_t m_nFeedIlcPrevState;   /* 上一拍状态（检测"学习中->已收敛"边沿记日志） */
+	CFeedILC m_feedIlc;            /* 相位修正表（init 传凸轮总长；表经 hook 被查） */
 };

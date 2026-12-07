@@ -7,6 +7,8 @@
 #pragma hdrstop
 
 #include "SpeedTestSequencer.h"
+// 主轴正弦扫频的频点表（换频率只改那个文件，见其注释）
+#include "DistSweepTable.h"
 
 // 三角波: 输出 [-1, 1], 周期 2π
 static float WaveTriangle(float phase)
@@ -137,6 +139,69 @@ static void PrbsShift(uint16_t* reg, float* bit)
 }
 
 ///////////////////////////////////////////////////////////////////////////////
+// 每档驻留时间 [s]
+//   固定模式（FEED_DIST_DWELL_MODE=0）：所有频点同一个时长，与 FAE 的 CODESYS
+//     版本口径一致，便于和他们的数据逐点对齐；
+//   自适应模式（=1）：按"每档至少 N 个激励周期"给，clamp(N/f, MIN, MAX)。
+//     为什么值得有这个模式：0.5 Hz 要 40 s 才有 20 个周期，120 Hz 只要 0.17 s；
+//     固定给 30 s 在 33 点时总时长 16.5 min，自适应只要 3.5 min。
+///////////////////////////////////////////////////////////////////////////////
+static double DistDwellFor(double fHz)
+{
+#if (FEED_DIST_DWELL_MODE != 0)
+    if (fHz <= 0.0) {
+        return (double)FEED_DIST_DWELL_MIN_S;      // 0 Hz 基线档：给下限就够
+    }
+    double t = (double)FEED_DIST_DWELL_PERIODS / fHz;
+    if (t < (double)FEED_DIST_DWELL_MIN_S) { t = (double)FEED_DIST_DWELL_MIN_S; }
+    if (t > (double)FEED_DIST_DWELL_MAX_S) { t = (double)FEED_DIST_DWELL_MAX_S; }
+    return t;
+#else
+    (void)fHz;
+    return (double)FEED_DIST_SWEEP_DWELL_S;
+#endif
+}
+
+///////////////////////////////////////////////////////////////////////////////
+// 频点表归一化：排序 / 去重 / 丢负数 / 裁上限 / 截长度
+// 表是手写的（DistSweepTable.h），换表时写乱序、写重、写超范围都很正常。
+// 与其在注释里要求"必须从小到大"，不如一次排好 —— 以后怎么改表都不会跑飞。
+///////////////////////////////////////////////////////////////////////////////
+void SpeedTestSequencer::BuildDistTable()
+{
+    feedDistN = 0;
+
+    const int nSrc = (int)(sizeof(g_afDistSweepHz) / sizeof(g_afDistSweepHz[0]));
+    for (int k = 0; k < nSrc; k++) {
+        double f = g_afDistSweepHz[k];
+        if (f < 0.0) { continue; }                          // 负数无意义
+        if (f > (double)FEED_DIST_FREQ_MAX_HZ) { continue; } // 超上限（按采样率/机械定）
+        if (feedDistN >= FEED_DIST_SWEEP_MAX) { break; }     // 表太长，截断
+
+        // 去重（浮点容差）：同一个频点写两遍只会浪费一倍时间
+        bool bDup = false;
+        for (int j = 0; j < (int)feedDistN; j++) {
+            if (fabs(feedDistHzTab[j] - f) < 1.0e-6) { bDup = true; break; }
+        }
+        if (bDup) { continue; }
+
+        // 插入排序：边收边排，天然得到升序表
+        int j = (int)feedDistN;
+        while ((j > 0) && (feedDistHzTab[j - 1] > f)) {
+            feedDistHzTab[j] = feedDistHzTab[j - 1];
+            j--;
+        }
+        feedDistHzTab[j] = f;
+        feedDistN++;
+    }
+
+    feedDistSweepIdx   = 0;
+    feedDistSweepT     = 0.0;
+    feedDistSweepCycle = 0;
+    feedDistSweepN     = 0;      // 由 Update 每拍按实际表长回填
+}
+
+///////////////////////////////////////////////////////////////////////////////
 // 初始化 (控制周期/机械参数/转矩限幅)
 // @param dt          控制周期 [s]
 // @param inertia     总惯量 (电机转子惯量, 已含惯量比) [kg·m^2]
@@ -150,6 +215,12 @@ void SpeedTestSequencer::Init(float dt, float inertia, float ratedTorque, float 
     mode         = IDLE;
     prevEnable   = 0;
     elapsed      = 0.0f;
+
+    // 主轴正弦扫频：频点表只在这里归一化一次（换表要重编译，Init 一定会再跑到）
+    BuildDistTable();
+    feedDistAmpMmS  = 0.0;
+    feedDistHz      = 0.0;
+    feedDistIgnored = 0;
 
     sweepSub             = SWEEP_ACTIVE;
     sweepFreqIdx         = 0;
@@ -182,6 +253,7 @@ void SpeedTestSequencer::Init(float dt, float inertia, float ratedTorque, float 
     //   它们由 SetTorFfAxis 管, InitControl 每次都会重填; 清结果就够。
     for (int i = 0; i < SITE_AXIS_MAX; i++) {
         feedMmToUnit[i] = 0.0;
+        feedFfDir[i]    = 1.0;   // 默认正转；反转轴由挂载层按站点表 afFfDir 覆盖
         feedActPos0[i]  = 0.0;
         feedCmdMm[i]    = 0.0;
         feedVelFf[i]    = 0.0;
@@ -504,13 +576,13 @@ void SpeedTestSequencer::Update(ExperimentType_T experiment,
                 feedActPos0[i] = (afActPosUnits != NULL) ? afActPosUnits[i] : 0.0;
                 posCmdOut[i]   = feedActPos0[i];
             }
-            // (double)→LONG 在超出 int32 时是未定义行为 (MSVC 常给 INT_MIN),
-            // 一旦发生 posCmdOut 会跳到 -2.1e9 —— 比"钉住不动"危险得多, 必须先夹住
+            // (double)→LONG 在超出 int32 时是未定义行为 (MSVC 常给 INT_MIN)，
+            // 一旦发生 posCmdOut 会跳到 -2.1e9 —— 比"钉住不动"危险得多。
+            // 2026-12-02 起统一走 FeedPosWrapToLong（模 2^32 回绕），与 607A 一致。
             {
-                double f0 = feedActPos0[0];
-                if (f0 >  FEED_POS_LIMIT_UNIT) f0 =  FEED_POS_LIMIT_UNIT;
-                if (f0 < -FEED_POS_LIMIT_UNIT) f0 = -FEED_POS_LIMIT_UNIT;
-                posCenter = (LONG)f0;
+                // 回绕模式下 feedActPos0 是 unwrap 后的单调值（可能到 2e11），
+                // 直接 (LONG) 会溢出 —— 走同一个回绕实现点。
+                posCenter = (LONG)FeedPosWrapToLong(feedActPos0[0]);
             }
             feedStalled    = false;
             // 新实验起点: 清掉上一轮的跳闸锁存 (Enable 上升沿 / 切实验类型都会走到这里)
@@ -1066,10 +1138,9 @@ void SpeedTestSequencer::Update(ExperimentType_T experiment,
                 posCmdOut[i] = feedActPos0[i];
             }
             {
-                double f0 = feedActPos0[0];
-                if (f0 >  FEED_POS_LIMIT_UNIT) f0 =  FEED_POS_LIMIT_UNIT;
-                if (f0 < -FEED_POS_LIMIT_UNIT) f0 = -FEED_POS_LIMIT_UNIT;
-                posCenter = (LONG)f0;
+                // 回绕模式下 feedActPos0 是 unwrap 后的单调值（可能到 2e11），
+                // 直接 (LONG) 会溢出 —— 走同一个回绕实现点。
+                posCenter = (LONG)FeedPosWrapToLong(feedActPos0[0]);
             }
             feedStalled = true;
             SetSpdCmd(spdCmd, 0.0f);
@@ -1091,6 +1162,14 @@ void SpeedTestSequencer::Update(ExperimentType_T experiment,
             feedTrip = 0;
             feedTripCode = 0;
             feedMaster.start();
+            // 电子齿轮模式同样要复位 (2026-12-01 审查发现)：
+            //   冻结期间齿轮分支不执行, feedGearPrevStart 仍是 true、
+            //   feedGearOrigin/feedGearPrevPhase 都是冻结前的旧值。不重置的话
+            //   恢复后 feedCmdMm = 相位 − 旧原点, 把冻结期间主轴走的行程一次性
+            //   补进指令 → 607A 跳变 = 飞车。清两个标志, 下一拍走"上升沿锁原点"
+            //   分支, 从当前相位/当前实际位置重新起算 (与凸轮的 init 同语义)。
+            feedGearPrevValid = false;
+            feedGearPrevStart = false;
         }
 
         // Start 触发: bFeedStart 一位 (1=送纸/续送, 0=停止), 语义直白
@@ -1117,9 +1196,164 @@ void SpeedTestSequencer::Update(ExperimentType_T experiment,
         //   凸轮几何参数要重建凸轮对象, 只能 Enable 上升沿重新 init。
         feedSeq.setLiveTuning(g_cfgFeed.fLeadTimeMs,
                               g_cfgFeed.fLeadAccMs2,
-                              g_cfgFeed.fVelFfAccGainMs);
+                              g_cfgFeed.fVelFfAccGainMs,
+                              g_cfgFeed.fDecelScale);
         // 自动停圈数：同补偿量一样每拍刷，在线改立即生效（0 = 不限，与原来一致）
         feedSeq.setAutoStopCycles(g_cfgFeed.nAutoStopCycles);
+
+        // ---- 虚拟主轴正弦扰动 / 扫频（2026-11-30，频响 + DOB 实验）----
+        // 借用 SigFreq / SigAmp（凸轮实验里原来一个回读 camX、一个闲置）:
+        //   SigFreq = 扰动频率 [Hz]，SigAmp = 幅值 [mm/s 绝对值，不是百分比]。
+        //   ★ 2026-11-30 已从"%线速度"改成绝对 mm/s（见 WASR_ControlConfig.h 的
+        //     说明：FAE 对标 100m/min 用 30%≈500mm/s、260m/min 用 6%=260mm/s，
+        //     两个档的绝对量同量级，可比的旋钮是绝对速度波动）。
+        //     260 m/min 要 6% → SigAmp 填 260（不是 6）。
+        //   camX 改看 Status.FeedMasterPhase（解缠后的单调相位，凸轮形状一模一样），
+        //   跳闸改看 FeedErrAlarm / FeedMaxFollowErr / bFeedStart，比原来那套更清楚。
+        // 只对虚拟主轴有意义：真实主轴是被机械带着转的，代码没有入口改它的转速，
+        //   这里直接置 0，不假装做了（否则现场会以为"加了扰动没反应"）。
+        {
+            bool bFeeding = (feedStart != NULL) && (*feedStart != 0);
+            double dFreqHz = (sigFreq != NULL) ? (double)(*sigFreq) : 0.0;
+
+#if (FEED_DIST_SWEEP_ENABLE != 0)
+            // ---- 自动扫频：按 DistSweepTable.h 的表换档，换档对齐凸轮圈末 ----
+            // 表已由 BuildDistTable 归一化（排序/去重/裁超限），这里只管走索引。
+            // 为什么不按圈数而按时间：现场口径就是"每个频点 30 s ~ 1 min"（与 FAE 的
+            //   CODESYS 虚轴扫频一致），按时间各速度档好对齐录波的时间段。
+            // 为什么换档必须对齐圈末：同步段中间突然改频率，对从轴是一个瞬变
+            //   (速度指令斜率突变)，还会把这一圈的 LMS 学习样本污染掉 ——
+            //   学的就变成"换频那一下"而不是该频点的稳态响应。
+            //   代价：实际驻留比设定多出不到 1 圈（280 m/min 约 0.26 s），可忽略。
+            // 为什么停送就回第 1 档：同一组参数连跑两次，录波时间段完全一致，可比。
+            {
+                const int nPts = (int)feedDistN;
+                feedDistSweepN = (uint8_t)nPts;
+                if (nPts <= 0) {
+                    // 表空/全被裁掉：退回手动定频，别让"扫频开着却一档都没有"
+                    feedDistSweepN = 0;
+                    feedDistDwellS = 0.0;
+                } else {
+                    if ((int)feedDistSweepIdx >= nPts) {
+                        feedDistSweepIdx = (uint8_t)(nPts - 1);   // 换表变短后防越界
+                    }
+                    const int    nDone  = feedSeq.getDoneCycles();
+                    double       dDwell = DistDwellFor(feedDistHzTab[feedDistSweepIdx]);
+
+                    // ---- 2026-12-02：齿轮模式按时间换档 ----
+                    // 齿轮分支不进 CFeedSequencer，getDoneCycles() 恒 0 → 原来只能靠
+                    //    bStuck(3×驻留) 兜底，实际每档 90 s 且永远"不对齐"。齿轮是纯
+                    //    匀速，没有圈末可对齐，时间到就换即可。
+                    //
+                    // ---- 驻留按剩余行程截断（只在「不回绕」模式下有意义）----
+                    // ★ 2026-12-02 位置自然回绕后整块关掉：607A 现在合法翻负，
+                    //   "剩余行程"这个概念不存在了；而且 dPosMax 是 unwrap 后的单调
+                    //   累计值，第一档起步就从 0 算，dLeft=41.6m → 30s 会被截成 9.6s，
+                    //   33 档 x 30s 直接跑不出来。回绕模式下驻留就是表里的设定值。
+#if (FEED_POS_WRAP_ENABLE == 0)
+                    {
+                        double dMu     = 0.0;   // 各轴换算相同，取第一个非零即可
+                        double dPosMax = 0.0;   // 已挂载轴里最大的 |607A|
+                        for (int i = 0; i < SITE_AXIS_MAX; i++) {
+                            if (feedMmToUnit[i] > 0.0) {
+                                double p = feedActPos0[i] + feedCmdMm[i] * feedMmToUnit[i];
+                                if (fabs(p) > dPosMax) { dPosMax = fabs(p); }
+                                if (dMu <= 0.0) { dMu = feedMmToUnit[i]; }
+                            }
+                        }
+                        if (dMu > 0.0) {
+                            const double dVelMmS = (double)lineMMin * 1000.0 / 60.0;
+                            const double dLeftMm = (FEED_POS_LIMIT_UNIT * 0.85 - dPosMax) / dMu;
+                            if (dLeftMm > 0.0) {
+                                double dCap = dLeftMm / ((dVelMmS > 1.0) ? dVelMmS : 1.0);
+                                if (dCap < 3.0) { dCap = 3.0; }   // 再短没意义，交给跳闸兜底
+                                if (dCap < dDwell) { dDwell = dCap; }
+                            }
+                        }
+                    }
+#endif
+                    feedDistDwellS = dDwell;   // 回读的是"实际生效"驻留，现场能看到被截断
+
+                    if (bFeeding) {
+                        feedDistSweepT += (double)dtSec;
+                        // 换档门槛：
+                        //   凸轮 —— 必须对齐圈末（同步段中间改频率会污染这一圈的 LMS 样本）；
+                        //   齿轮 —— 没有圈概念，时间到即换（feedGearMode 时直接放行）。
+                        // 兜底：万一圈数长时间不涨（凸轮没在走但 bFeedStart 仍是 1），
+                        //   驻留超过 3 倍就强制换档，否则整轮扫频会卡死在这一档。
+                        bool bNewCycle = feedGearMode ? true : (nDone != feedDistSweepCycle);
+                        bool bStuck    = (feedDistSweepT > (dDwell * 3.0));
+                        if ((feedDistSweepT >= dDwell) && (bNewCycle || bStuck)) {
+                            if (((int)feedDistSweepIdx + 1) < nPts) {
+                                feedDistSweepIdx++;
+                                feedDistSweepT = 0.0;
+                            } else {
+                                // 最后一档驻留满了：可选自动收尾（一次启动 = 一整轮扫频）
+#if (FEED_DIST_SWEEP_AUTOSTOP != 0)
+                                if (feedStart != NULL) {
+                                    *feedStart = 0;   // 等价"这张纸送完即停"，不停在半路
+                                }
+#endif
+                                feedDistSweepT = 0.0; // 否则每拍都会再进这里
+                            }
+                        }
+                    } else {
+                        // 停送：回第 1 档，下次启动从头扫
+                        feedDistSweepIdx = 0;
+                        feedDistSweepT   = 0.0;
+                    }
+                    feedDistSweepCycle = nDone;
+
+                    dFreqHz = feedDistHzTab[feedDistSweepIdx];    // 本档频率
+                    if (sigFreq != NULL) {
+                        *sigFreq = (float)dFreqHz;                // 回读当前频点
+                    }
+                }
+            }
+#else
+            feedDistSweepN = 0;                                // 手动定频
+            feedDistDwellS = 0.0;
+#endif
+            // ---- 幅值 [mm/s 绝对值] 与双侧夹紧 ----
+            // 上限取小：绝对 FEED_DIST_AMP_MAX_MMS，相对 FEED_DIST_AMP_MAX_PCT(50%) 线速度。
+            // 相对那条是安全线：A ≥ 线速度时主轴速度会变负、相位回退，
+            //   解缠按 0 冻结相位 → 指令停住而实际还在转 → 偏差暴涨跳闸。
+            double dAmpMmS = (sigAmp != NULL) ? (double)(*sigAmp) : 0.0;
+            if (dAmpMmS < 0.0) { dAmpMmS = 0.0; }
+            {
+                double dCap = (double)lineMMin * 1000.0 / 60.0
+                            * ((double)FEED_DIST_AMP_MAX_PCT * 0.01);
+                if (dCap > (double)FEED_DIST_AMP_MAX_MMS) {
+                    dCap = (double)FEED_DIST_AMP_MAX_MMS;
+                }
+                if (dAmpMmS > dCap) {
+                    dAmpMmS = dCap;
+                    if (sigAmp != NULL) { *sigAmp = (float)dAmpMmS; }  // 夹紧回写
+                }
+            }
+            if (dFreqHz > (double)FEED_DIST_FREQ_MAX_HZ) {
+                dFreqHz = (double)FEED_DIST_FREQ_MAX_HZ;
+                if (sigFreq != NULL) { *sigFreq = (float)dFreqHz; }
+            }
+            if (!bFeeding || (dFreqHz <= 0.0)) {
+                dAmpMmS = 0.0;              // 未送纸 / 频率 0(基线档) → 不注入
+            }
+
+            feedDistIgnored = 0;
+            if (feedUseExtMaster) {
+                // 真实主轴：相位来自机械编码器，没有注入入口。
+                // 只置"被忽略"标志让上层打一条明确提示 —— 不能让现场以为加了扰动。
+                if (dAmpMmS != 0.0) {
+                    feedDistIgnored = 1;
+                }
+                dAmpMmS = 0.0;
+            }
+            feedMaster.setDisturbance(dAmpMmS, dFreqHz);
+
+            // 实际生效值（夹紧后）留给挂载层打 Trace：填 500 实际是多少一眼能看到
+            feedDistAmpMmS = dAmpMmS;
+            feedDistHz     = (dAmpMmS != 0.0) ? dFreqHz : 0.0;
+        }
 
         // 主轴相位源（2026-11-26 主轴编码器方案）：
         //   虚拟（默认）：feedMaster 积分，老路径一行不动；
@@ -1133,24 +1367,93 @@ void SpeedTestSequencer::Update(ExperimentType_T experiment,
             feedMaster.tick(dtSec);
             fMasterPhase = feedMaster.getPhase();
         }
-        feedSeq.tick(fMasterPhase, dtSec, pAct, feedCmdMm);
 
-        // ---- 自动停：跑够 N 个完整凸轮循环就撤销启动位 ----
-        // FeedSequencer 内部已经据圈数走了 STOPPING（第 N 圈走完当场停），
-        // 这里补最后一刀：外部 Status.bFeedStart 还是 1，下一拍 setStart 又会把
-        //   m_bStart 置回来，STOPPING 结束回 IDLE 后会被重新拉起 —— 所以必须写回外部变量。
-        // 跳闸那段（下面 feedTrip 处理）是同样的写法，这是本模块的既有约定。
-        // 圈数在 IDLE 重新启动时由内部清 0，所以"停后再置 1"就是重新跑 N 圈。
-        if ((g_cfgFeed.nAutoStopCycles > 0) && (feedStart != NULL) &&
-            (feedSeq.getDoneCycles() >= g_cfgFeed.nAutoStopCycles)) {
-            if (*feedStart != 0) {
-                *feedStart = 0;
-            }
+        // ---- 电子齿轮 / 凸轮模式锁存（2026-12-01）----
+        // 未送纸才允许切换：运行中切换会让指令从凸轮位置跳到齿轮位置 = 飞车。
+        // 用户运行中切 bGearOnly 时"本轮走完后才生效"——不产生跳变，也不用回显拦。
+        const bool bFeedingNow = (feedStart != NULL) && (*feedStart != 0);
+        if (!bFeedingNow) {
+            feedGearMode = feedGearOnly;
         }
 
-        // 各轴指令: 指令原点 + 凸轮位置 × 换算 (double 累加, 同 POS_WAVE 精度处理)
-        for (int i = 0; i < SITE_AXIS_MAX; i++) {
-            posCmdOut[i] = feedActPos0[i] + feedCmdMm[i] * feedMmToUnit[i];
+        FEED_MONITOR_T mon;
+        if (feedGearMode) {
+            // ---- 电子齿轮（速比 1 跟主轴相位，扫频专用）----
+            // 相位解缠：与 FeedSequencer::tick 同款半圈判据（编码器循环值/虚拟
+            //   无界相位两种来源都兼容；反向按 0 冻结——单向送纸）。
+            double fGearDelta = 0.0;
+            if (!feedGearPrevValid) {
+                feedGearPrevValid = true;
+                feedGearPhase     = fMasterPhase;    // 首拍以输入值起算
+            } else {
+                fGearDelta = fMasterPhase - feedGearPrevPhase;
+                const double fHalfCirc = 0.5 * g_cfgFeed.fMasterCircum;
+                if (fGearDelta < -fHalfCirc) {
+                    fGearDelta += g_cfgFeed.fMasterCircum;
+                } else if (fGearDelta > fHalfCirc) {
+                    fGearDelta -= g_cfgFeed.fMasterCircum;
+                }
+                if (fGearDelta < 0.0) { fGearDelta = 0.0; }
+                feedGearPhase += fGearDelta;
+            }
+            feedGearPrevPhase = fMasterPhase;
+            // 主轴速度/加速度（差分）：60B1/60B2 与监视共用
+            const double fGearVelNew = (dtSec > 1e-9) ? (fGearDelta / dtSec) : 0.0;
+            feedGearAccMmS2 = (dtSec > 1e-9) ?
+                ((fGearVelNew - feedGearVelMmS) / dtSec) : 0.0;
+            feedGearVelMmS  = fGearVelNew;
+
+            // bFeedStart 上升沿：锁存相位原点，指令原点重取实际位置（起步无跳变）
+            if (bFeedingNow && !feedGearPrevStart) {
+                feedGearOrigin = feedGearPhase;
+                for (int i = 0; i < SITE_AXIS_MAX; i++) {
+                    if (afActPosUnits != NULL && feedMmToUnit[i] > 0.0) {
+                        feedActPos0[i] = afActPosUnits[i];
+                    }
+                }
+            }
+            feedGearPrevStart = bFeedingNow;
+
+            // 指令 = 相位增量 × 速比 1；撤启动保持最后指令（就地停住）
+            for (int i = 0; i < SITE_AXIS_MAX; i++) {
+                if (bFeedingNow) {
+                    feedCmdMm[i] = feedGearPhase - feedGearOrigin;
+                }
+                posCmdOut[i] = feedActPos0[i] + feedCmdMm[i] * feedMmToUnit[i];
+            }
+
+            // 监视量：齿轮下没有凸轮曲线，理想 = 指令（IdealErr = FollowErr）
+            mon.nState       = bFeedingNow ? FEED_CAM_RUN : FEED_IDLE;
+            mon.fMasterPhase = feedGearPhase;
+            mon.fMasterVelMmS = feedGearVelMmS;   /* 主轴实际速度（扫频录波形用） */
+            mon.fCamX        = feedGearPhase - feedGearOrigin;
+            for (int i = 0; i < SITE_AXIS_MAX; i++) {
+                mon.afCmdPosMm[i]  = feedCmdMm[i];
+                mon.afFollowErr[i] = feedCmdMm[i] - actMm[i];
+                mon.afIdealErr[i]  = feedCmdMm[i] - actMm[i];
+                mon.afVelFfMm[i]   = bFeedingNow ? feedGearVelMmS : 0.0;
+                mon.afAccAxisMm[i] = bFeedingNow ? feedGearAccMmS2 : 0.0;
+            }
+            feedGearMon = mon;
+        } else {
+            // 算法旁路（任务总时间 A/B 测量）下传给凸轮层：超前/前馈整段不计算
+            feedSeq.setAlgoDisabled(feedAlgoDisable);
+            feedSeq.tick(fMasterPhase, dtSec, pAct, feedCmdMm);
+
+            // ---- 自动停：跑够 N 个完整凸轮循环就撤销启动位 ----
+            if ((g_cfgFeed.nAutoStopCycles > 0) && (feedStart != NULL) &&
+                (feedSeq.getDoneCycles() >= g_cfgFeed.nAutoStopCycles)) {
+                if (*feedStart != 0) {
+                    *feedStart = 0;
+                }
+            }
+
+            // 各轴指令: 指令原点 + 凸轮位置 × 换算 (double 累加, 同 POS_WAVE 精度处理)
+            for (int i = 0; i < SITE_AXIS_MAX; i++) {
+                posCmdOut[i] = feedActPos0[i] + feedCmdMm[i] * feedMmToUnit[i];
+            }
+
+            feedSeq.getMonitor(&mon);
         }
 
         // 速度前馈 [指令单位/s] 直接写 60B1h: 驱动器在位置环之后、速度环之前求和,
@@ -1158,68 +1461,86 @@ void SpeedTestSequencer::Update(ExperimentType_T experiment,
         //   量纲: mm/s × (指令单位/mm) = 指令单位/s, 与 60FF 同单位
         //   凸轮两端速比为 0 → 起停自动无冲击; 非 CAM_RUN 时 mon 里已经是 0
         {
-            FEED_MONITOR_T mon;
-            feedSeq.getMonitor(&mon);
-            for (int i = 0; i < SITE_AXIS_MAX; i++) {
-                feedVelFf[i] = mon.afVelFfMm[i] * feedMmToUnit[i] * g_cfgFeed.fVelFfGain;
-
-                // ---- 方案 C：转矩前馈 [0.1% 额定] → 60B2h ----
-                //   物理: T_ff = J_total × α
-                //         J_total = J_motor × (1 + R)     R = 负载惯量比
-                //         α[rad/s²] = a[mm/s²] × 2π / 每转mm
-                //   下发: 60B2 = T_ff / T_rated × 1000 × 增益
-                //
-                //   为什么这个比"速度前馈加速度项(方案B)"更彻底:
-                //     B 从速度环入口补，仍要经过速度环动态；C 直接在转矩环上把
-                //     "加速需要的力"给掉，位置环连误差都不用攒。
-                //   为什么同步段不受影响:
-                //     匀速段凸轮曲率=0 → a=0 → T_ff=0，该项自己消失，不掺和稳态精度。
-                //   为什么 R 在每拍现取而不是存起来:
-                //     标定时就是边跑边改 R 看 T_ff 变化，存快照的话改完要重新 Enable。
-                //   为什么基准非法就归 0:
-                //     惯量/额定转矩填错时，宁可不出力（效果差但安全），
-                //     也不能按错的惯量往机械上加一份错误的力。
-                double fRev = feedMmPerRev[i];
-                double fJm  = feedJmotor[i];
-                double fTr  = feedTrated[i];
-                if ((fRev > 0.0) && (fJm > 0.0) && (fTr > 0.0) &&
-                    (g_cfgFeed.fTorFfGain != 0.0)) {
-                    double fR = g_cfgFeed.fInertiaRatio[i];
-                    if (fR < 0.0) { fR = 0.0; }
-                    double fJTotal = fJm * (1.0 + fR);
-                    double fAlpha  = mon.afAccAxisMm[i] * 6.283185307179586 / fRev;
-                    double fTor    = fJTotal * fAlpha / fTr * 1000.0 * g_cfgFeed.fTorFfGain;
-                    // 60B2 是 INT16，实际可用范围由驱动器决定；这里按模块给的限幅夹一次，
-                    // 避免标定时手滑把 fTorFfGain 拉大直接顶满输出
-                    if (feedTorFfLim > 0.0) {
-                        if (fTor >  feedTorFfLim) { fTor =  feedTorFfLim; }
-                        if (fTor < -feedTorFfLim) { fTor = -feedTorFfLim; }
+            // 60B1 适配层换算（mm/s → 指令单位/s × 增益）。
+            // ★ 这一行是平台适配（mmToUnit 进不了可移植模块），不计入算法耗时。
+            //   旁路时整段输出 0（增益换算也跳过 —— A/B 测的是"算法开/关"）。
+            if (!feedAlgoDisable) {
+                // 60B1 输出总限幅（2026-12-04 防呆）：
+                //   原来这里只乘增益、不做任何限制，手滑把 fVelFfGain 填成 10
+                //   就是 10 倍速度前馈全量下发 —— 直接飞车。
+                //   上限 = 1.5 × 主轴满速对应的指令单位速度（fMaxLineSpeedMMin）。
+                //   fMaxLineSpeedMMin 配成 0/负（配置错）时不限幅，避免把功能关死。
+                const double fRefUnit = g_cfgFeed.fMaxLineSpeedMMin * (1000.0 / 60.0) *
+                                        FEED_VELFF_OUT_LIM_RATIO;
+                for (int i = 0; i < SITE_AXIS_MAX; i++) {
+                    // ×feedFfDir：机械反转轴的前馈取反（只翻 60B1，位置通道不动）
+                    double fOut = mon.afVelFfMm[i] * feedMmToUnit[i] *
+                                  g_cfgFeed.fVelFfGain * feedFfDir[i];
+                    const double fLim = fRefUnit * feedMmToUnit[i];
+                    if (fLim > 0.0) {
+                        if (fOut >  fLim) { fOut =  fLim; }
+                        if (fOut < -fLim) { fOut = -fLim; }
                     }
-                    feedTorFf[i] = fTor;
-                } else {
+                    feedVelFf[i] = fOut;
+                }
+            } else {
+                for (int i = 0; i < SITE_AXIS_MAX; i++) {
+                    feedVelFf[i] = 0.0;
+                }
+            }
+
+            // ---- 方案 C：转矩前馈 [0.1% 额定] → 60B2h ----
+            //   公式已抽进 CTorFfCalc（TorFfAdapt.h，与 LMS 同文件不同类）：
+            //     T_ff = J_total×α，α = a×2π/每转mm，下发 = T_ff/T_rated×1000×增益，限幅。
+            //   为什么这个比"速度前馈加速度项(方案B)"更彻底:
+            //     B 从速度环入口补，仍要经过速度环动态；C 直接在转矩环上把
+            //     "加速需要的力"给掉，位置环连误差都不用攒。
+            //   为什么同步段不受影响: 匀速段凸轮曲率=0 → a=0 → T_ff=0，自己消失。
+            //   为什么 R 在每拍现取: 标定时边跑边改 R 看 T_ff 变化，存快照要重新 Enable。
+            //   计时：这段是可移植算法（移植 PLC 要用），单独打一段。
+            unsigned long long tPerfTor = 0;
+            const bool bPerfTor = (m_pfnPerfTick != 0) && !feedAlgoDisable;
+            if (bPerfTor) {
+                tPerfTor = m_pfnPerfTick();
+            }
+            if (!feedAlgoDisable) {
+                for (int i = 0; i < SITE_AXIS_MAX; i++) {
+                    // ×feedFfDir：机械反转轴的转矩前馈取反（与 60B1 同一方向系数）
+                    feedTorFf[i] = CTorFfCalc::computePct01(
+                        mon.afAccAxisMm[i], feedMmPerRev[i], feedJmotor[i],
+                        g_cfgFeed.fInertiaRatio[i], feedTrated[i],
+                        g_cfgFeed.fTorFfGain, feedTorFfLim,
+                        g_cfgFeed.fDecelScale, FEED_DECEL_REF_MMS2) * feedFfDir[i];
+                }
+            } else {
+                for (int i = 0; i < SITE_AXIS_MAX; i++) {
                     feedTorFf[i] = 0.0;
                 }
             }
-            // SigFreq 回读凸轮相位 camX [mm] (Scope 观测; 未触发时保持 0)
-            if (sigFreq != NULL) {
-                *sigFreq = (float)mon.fCamX;
-            }
-            // SigAmp 在送纸凸轮实验里不用 (见 ApplyExperimentDefaults 注释),
-            // 借它当跳闸回显, 每拍写: 0 = 未跳闸 / 正的小值 = 偏差 mm /
-            // FEED_TRIP_FLAG_POSLIMIT = 绝对位置顶 int32 上限(要清驱动器多圈)。
-            // ★ 必须每拍写: 只在跳闸时写的话, 重新跑一轮后旧值会残留在界面上,
-            //   看起来像"又跳了"; 该实验不读 SigAmp, 覆盖它没有副作用
-            if (sigAmp != NULL) {
-                if (!feedTrip) {
-                    *sigAmp = 0.0f;
-                } else if (feedTripCode == 2) {
-                    *sigAmp = FEED_TRIP_FLAG_POSLIMIT;
+            if (bPerfTor) {
+                unsigned long long nDt = m_pfnPerfTick() - tPerfTor;
+                if (m_perfTorFfCalc.nCount == 0) {
+                    m_perfTorFfCalc.nMin = nDt;
+                    m_perfTorFfCalc.nMax = nDt;
                 } else {
-                    *sigAmp = (float)feedTripErrMm;
+                    if (nDt < m_perfTorFfCalc.nMin) { m_perfTorFfCalc.nMin = nDt; }
+                    if (nDt > m_perfTorFfCalc.nMax) { m_perfTorFfCalc.nMax = nDt; }
                 }
+                m_perfTorFfCalc.nSum += nDt;
+                m_perfTorFfCalc.nCount++;
+                PerfHistAdd(m_perfTorFfCalc.nHist, nDt);
             }
+            // SigFreq / SigAmp 现在都是**用户输入**（扰动频率/幅值，见上面那段），
+            // 序列器不再往这两个里写：原来"回读 camX + 借 SigAmp 当跳闸回显"的写法
+            // 会和扰动输入互相覆盖。跳闸信息已由 FeedErrAlarm / FeedMaxFollowErr
+            // / bFeedStart 三个字段承担，camX 看 FeedMasterPhase。
 
             // ---- 两级跳闸（2026-11-26 语义调整，FAE 拍板"偏差大也要继续运行"）----
+            // ★ 2026-12-01 误差口径修正：改用 afIdealErr（理想-实际），不再用
+            //   afFollowErr（指令-实际）。开指令超前（LeadTimeMs）后，FollowErr 里
+            //   恒含超前量（1ms 周期下 ≈4.7mm），FollowErr 会把"故意的超前"误判成
+            //   "跟不上"——跳闸阈值被虚增、LMS 会被引向上限过补偿。
+            //   IdealErr 才是物理上"从轴跟没跟上凸轮曲线"的度量，超前对其透明。
             // 一级（fMaxFollowErrMm）：
             //   虚拟主轴下 = 冻结主轴（老行为：虚轴开环积分，电机跟不上偏差无界发散，
             //     实测 572km）；
@@ -1229,11 +1550,11 @@ void SpeedTestSequencer::Update(ExperimentType_T experiment,
             // 复位: 用户把 bFeedStart 重新置 1, 但要求此刻偏差已回到阈值内 ——
             //   否则一秒内又跳, 会变成"按一下抖一下"的假动作。
             if (!feedStalled) {
-                // 每拍统计已挂载轴的最大 |跟随偏差|：回显与两级判据共用
+                // 每拍统计已挂载轴的最大 |理想偏差|：回显与两级判据共用
                 double fMaxAbsErr = 0.0;
                 for (int i = 0; i < SITE_AXIS_MAX; i++) {
                     if (feedMmToUnit[i] > 0.0) {
-                        double fAbs = fabs(mon.afFollowErr[i]);
+                        double fAbs = fabs(mon.afIdealErr[i]);
                         if (fAbs > fMaxAbsErr) { fMaxAbsErr = fAbs; }
                     }
                 }
@@ -1252,14 +1573,22 @@ void SpeedTestSequencer::Update(ExperimentType_T experiment,
                         //   越过上限后 PosToLong 会把目标钉死 → 电机不动但程序侧偏差疯长
                         //   (2026-11-23 实机: 6064=2000050025 已超原 2e9 钳位 1.165mm)
                         //   这条必须独立判, 因为此时跟随偏差可能还没超阈值 (电机"听话地"不动)
-                        double fPosCmd = feedActPos0[i] + feedCmdMm[i] * feedMmToUnit[i];
-                        bool bPosOver = (fabs(fPosCmd) >= FEED_POS_LIMIT_UNIT);
+                        // ★ 2026-12-02 位置自然回绕：607A 合法翻负，这条判据失去意义
+                        //   （fPosCmd 是 unwrap 后的单调值，跑 4.29km 后是 1.8e11，
+                        //    每拍都超 2.1e9 → 一启动就跳）。回绕模式下置 false，
+                        //    兜底改由跟随偏差（条件 2/3）负责。
+                        const double fPosCmd = feedActPos0[i] + feedCmdMm[i] * feedMmToUnit[i];
+#if (FEED_POS_WRAP_ENABLE != 0)
+                        const bool bPosOver = false;
+#else
+                        const bool bPosOver = (fabs(fPosCmd) >= FEED_POS_LIMIT_UNIT);
+#endif
 
                         // 条件 2: 二级阈值（本轮走完停送）
                         bool bErrStop =
                             (g_cfgFeed.fMaxFollowErrStopMm > 0.0) &&
                             (mon.nState == FEED_CAM_RUN) &&
-                            (fabs(mon.afFollowErr[i]) > g_cfgFeed.fMaxFollowErrStopMm);
+                            (fabs(mon.afIdealErr[i]) > g_cfgFeed.fMaxFollowErrStopMm);
 
                         // 条件 3: 一级阈值 —— 虚拟主轴下跳闸（老行为）；
                         //   真实主轴下只报警（下面 feedErrAlarm 置 1，不进这里）
@@ -1267,7 +1596,7 @@ void SpeedTestSequencer::Update(ExperimentType_T experiment,
                             (g_cfgFeed.fMaxFollowErrMm > 0.0) &&
                             (mon.nState == FEED_CAM_RUN) &&
                             (!feedUseExtMaster) &&
-                            (fabs(mon.afFollowErr[i]) > g_cfgFeed.fMaxFollowErrMm);
+                            (fabs(mon.afIdealErr[i]) > g_cfgFeed.fMaxFollowErrMm);
 
                         if (bPosOver || bErrStop || bErrL1) {
                             feedTrip      = 1;
@@ -1275,7 +1604,7 @@ void SpeedTestSequencer::Update(ExperimentType_T experiment,
                             feedTripCode  = bPosOver ? 2 : 1;
                             // 位置超限时记目标位置(量级 2.1e9, 一眼能区分),
                             // 偏差超限时记偏差 mm —— 两者都回显到 SigAmp 便于区分
-                            feedTripErrMm = bPosOver ? fPosCmd : mon.afFollowErr[i];
+                            feedTripErrMm = bPosOver ? fPosCmd : mon.afIdealErr[i];
                             if (feedStart != NULL) {
                                 *feedStart = 0;              // 撤销启动位
                             }
@@ -1291,7 +1620,7 @@ void SpeedTestSequencer::Update(ExperimentType_T experiment,
                     bool bErrOk = (feedTripCode != 2);
                     if (bErrOk) {
                         for (int i = 0; i < SITE_AXIS_MAX; i++) {
-                            if (fabs(mon.afFollowErr[i]) > g_cfgFeed.fMaxFollowErrMm) {
+                            if (fabs(mon.afIdealErr[i]) > g_cfgFeed.fMaxFollowErrMm) {
                                 bErrOk = false;
                                 break;
                             }
