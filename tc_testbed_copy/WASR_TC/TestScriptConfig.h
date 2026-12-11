@@ -203,4 +203,25 @@
 //   VelocityClosedLoopPRBS : PRBS_TEST_FREQ (位速率) / PRBS_TEST_AMPLITUDE / PRBS_TEST_BASE_SPD
 //   Manual          : 0 / 0 / 负载侧基准转矩 0
 
+// ---------------- 台架 PLC 位置环 (CSV 速度模式) ----------------
+// 用途: 把位置闭环从驱动器搬到 PC 上算, 用 60FFh 发速度指令跑送纸凸轮。
+//   算法照 6C 工程的 MC_POSCONTROL: v_cmd = Kp×(ref-act) + Kff×参考速度
+//   实现在 FeedPosLoop.h, 接入在 WASR_TC.cpp 的 DriveOutput_Run / CiA402_Update。
+//
+// ★ 2026-12-07 起参数**不在本文件**，全部走 Status（XAE 里在线改，不用重编译）:
+//     Status.PosLoopEnable        0=关(默认) >0=开
+//     Status.PosLoopKp            位置环增益 [1/s]
+//     Status.PosLoopKff           速度前馈比例
+//     Status.PosLoopFfSign        +1 / -1
+//     Status.PosLoopVmaxUnit      限幅 [指令单位/s], 0=不限
+//     Status.PosLoopDeadbandUnit  死区 [指令单位], 0=无
+//   回读（只读）: PosLoopVelCmdUnit / PosLoopPosErrUnit / PosLoopPOutUnit / PosLoopFfOutUnit
+//
+// 为什么改成 Status: 宏方案每次调参要 改宏→编译→Activate(重启 TwinCAT)→重新对原点,
+//   一次 3~5 分钟且要停机; 扫 5 档 Kp + 3 档 Kff + 2 轮 A/B 根本没法做。
+//   放 Status 后改一个数字下一拍生效, 不停机。
+//   ★ 唯一例外: Status.PosLoopEnable 切换（0↔1）仍然必须 Enable=0 时做,
+//     因为它变的是 6060h 模式（CSP↔CSV），运行中切 = 指令跳变。
+//   ★ 数据区下载后全 0 → 默认关闭, 行为与原 CSP 路径完全一致。
+
 #endif // TESTSCRIPTCONFIG_H_

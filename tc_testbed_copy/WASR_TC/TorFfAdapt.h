@@ -196,7 +196,9 @@ public:
             return 0.0;
         }
         double fAcc = fAccMmS2;
-        if ((fAcc < 0.0) && (fDecelScale < 1.0) && (fDecelRefMmS2 > 0.0)) {
+        // ★ 2026-12-08：判据从 "< 1.0" 改成 "≠ 1.0"，与 60B1 的 Ka 项同步放开 >1。
+        //   原来写 <1.0 时填 1.2 会静默不生效，现场只会觉得"参数改了没用"。
+        if ((fAcc < 0.0) && (fDecelScale != 1.0) && (fDecelRefMmS2 > 0.0)) {
             double q = (-fAcc) / fDecelRefMmS2;
             if (q > 1.0) { q = 1.0; }
             if (fDecelScale < 0.0) { fDecelScale = 0.0; }

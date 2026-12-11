@@ -47,6 +47,9 @@ struct FeedPosLoop
                             //   如果 60FF 和 60B1 的方向相反，这里填 -1
     double ffFilterSec;     // 前馈一阶低通时间常数 [s]。0 = 不过滤
     double vMaxUnit;        // 速度指令限幅 [指令单位/s]。<= 0 = 不限幅
+                            //   ★ 调用方（WASR_TC）会先把 Status 的 0 推导成
+                            //     "工艺线速度上限×1.2"再传进来，正常不会为 0；
+                            //     只有轴未挂载（换算系数为 0）时才真的不限。
     double vSlewUnitPerS2;  // 速度指令最大变化率 [指令单位/s²]。<= 0 = 不限
     double deadbandUnit;    // 保位死区 [指令单位]。|误差| 小于它时 P 项输出 0
                             //   <= 0 = 无死区。零速附近抖动大时给一点

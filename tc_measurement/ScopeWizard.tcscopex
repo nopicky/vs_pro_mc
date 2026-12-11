@@ -29,7 +29,7 @@
   <KeepPreviousImageExports>false</KeepPreviousImageExports>
   <Layout>&lt;?xml version="1.0" encoding="utf-16"?&gt;
 &lt;Layout&gt;
-  &lt;Window Guid="e596fe39-63f9-424e-a07c-e407955e8509" LastFocused="134406888838451648" DockedSize="200" PopupSize="0" FloatingLocation="-1, -1" FloatingSize="550, 400" LastOpenDockSituation="Document" LastFixedDockSituation="Document" LastFixedDockLocation="Right" LastFloatingWindowGuid="00000000-0000-0000-0000-000000000000" LastDockContainerCount="0" LastDockContainerIndex="0" DockedWorkingSize="250, 400" DockedWindowGroupGuid="00000000-0000-0000-0000-000000000000" DockedIndexInWindowGroup="0" DockedSplitPath="0" DocumentWorkingSize="250, 400" DocumentWindowGroupGuid="7996d1dc-3dad-4242-9a78-131c1449b3e4" DocumentIndexInWindowGroup="0" DocumentSplitPath="0" FloatingWorkingSize="250, 400" FloatingWindowGroupGuid="00000000-0000-0000-0000-000000000000" FloatingIndexInWindowGroup="0" FloatingSplitPath="0" /&gt;
+  &lt;Window Guid="e596fe39-63f9-424e-a07c-e407955e8509" LastFocused="134412572481966846" DockedSize="200" PopupSize="0" FloatingLocation="-1, -1" FloatingSize="550, 400" LastOpenDockSituation="Document" LastFixedDockSituation="Document" LastFixedDockLocation="Right" LastFloatingWindowGuid="00000000-0000-0000-0000-000000000000" LastDockContainerCount="0" LastDockContainerIndex="0" DockedWorkingSize="250, 400" DockedWindowGroupGuid="00000000-0000-0000-0000-000000000000" DockedIndexInWindowGroup="0" DockedSplitPath="0" DocumentWorkingSize="250, 400" DocumentWindowGroupGuid="7996d1dc-3dad-4242-9a78-131c1449b3e4" DocumentIndexInWindowGroup="0" DocumentSplitPath="0" FloatingWorkingSize="250, 400" FloatingWindowGroupGuid="00000000-0000-0000-0000-000000000000" FloatingIndexInWindowGroup="0" FloatingSplitPath="0" /&gt;
   &lt;DocumentContainer Dock="5"&gt;
     &lt;SplitLayoutSystem WorkingSize="250, 400" SplitMode="0"&gt;
       &lt;ControlLayoutSystem WorkingSize="250, 400" Guid="7996d1dc-3dad-4242-9a78-131c1449b3e4" Collapsed="0" SelectedControl="e596fe39-63f9-424e-a07c-e407955e8509"&gt;
@@ -120,12 +120,12 @@
           <SubMember>
             <ChannelTriggerSet AssemblyName="TwinCAT.Measurement.Scope.API.Model">
               <AcquisitionInterpreterGuid>4c94df54-916a-41a6-af75-d2454a72e512</AcquisitionInterpreterGuid>
-              <ClientTriggerHandle>3</ClientTriggerHandle>
+              <ClientTriggerHandle>15</ClientTriggerHandle>
               <CombineOption>AND</CombineOption>
               <Comment />
               <DisplayColor>Black</DisplayColor>
               <Enabled>true</Enabled>
-              <GroupHandle>3</GroupHandle>
+              <GroupHandle>15</GroupHandle>
               <Guid>0327e14b-a59e-4524-953d-09120a989f60</Guid>
               <Name>Enable_RisingEdge</Name>
               <ReleaseOption>RisingEdge</ReleaseOption>
@@ -278,12 +278,12 @@
           <SubMember>
             <ChannelTriggerSet AssemblyName="TwinCAT.Measurement.Scope.API.Model">
               <AcquisitionInterpreterGuid>05d39070-536f-42f6-8a71-37bd0999c025</AcquisitionInterpreterGuid>
-              <ClientTriggerHandle>4</ClientTriggerHandle>
+              <ClientTriggerHandle>16</ClientTriggerHandle>
               <CombineOption>AND</CombineOption>
               <Comment />
               <DisplayColor>Black</DisplayColor>
               <Enabled>true</Enabled>
-              <GroupHandle>4</GroupHandle>
+              <GroupHandle>16</GroupHandle>
               <Guid>928ca8a7-6040-424d-892c-4bbd99c5e0cc</Guid>
               <Name>Enable_FallingEdge</Name>
               <ReleaseOption>FallingEdge</ReleaseOption>
@@ -415,7 +415,7 @@
               <ScaleOnZoom>true</ScaleOnZoom>
               <SortPriority>100</SortPriority>
               <Title>MeasurementMemberBase</Title>
-              <YZoom>false</YZoom>
+              <YZoom>true</YZoom>
             </ChartZoomStyle>
             <ChartMenuStyle AssemblyName="TwinCAT.Measurement.Scope.API.Model">
               <ButtonSize>
@@ -456,7 +456,7 @@
           <ChannelRelatedGuid>00000000-0000-0000-0000-000000000000</ChannelRelatedGuid>
           <Comment />
           <DisplayColor>-657931</DisplayColor>
-          <Enabled>true</Enabled>
+          <Enabled>false</Enabled>
           <Guid>26f632a5-7a05-42cd-9034-ea3bf7e4964e</Guid>
           <Name>实际位置和目标位置</Name>
           <ShowTitle>Name</ShowTitle>
@@ -845,7 +845,7 @@
           <ChannelRelatedGuid>00000000-0000-0000-0000-000000000000</ChannelRelatedGuid>
           <Comment />
           <DisplayColor>-657931</DisplayColor>
-          <Enabled>true</Enabled>
+          <Enabled>false</Enabled>
           <Guid>d1d87bb0-6c96-4827-8f87-ad5d5bc2c3f9</Guid>
           <Name>FeedFollowErr0</Name>
           <ShowTitle>Name</ShowTitle>
@@ -1076,7 +1076,7 @@
           <ChannelRelatedGuid>00000000-0000-0000-0000-000000000000</ChannelRelatedGuid>
           <Comment />
           <DisplayColor>-657931</DisplayColor>
-          <Enabled>true</Enabled>
+          <Enabled>false</Enabled>
           <Guid>fa503246-3f54-4ca5-95f0-cec056487b9e</Guid>
           <Name>606c速度</Name>
           <ShowTitle>Name</ShowTitle>
@@ -1277,7 +1277,7 @@
           <ChannelRelatedGuid>00000000-0000-0000-0000-000000000000</ChannelRelatedGuid>
           <Comment />
           <DisplayColor>-657931</DisplayColor>
-          <Enabled>true</Enabled>
+          <Enabled>false</Enabled>
           <Guid>140460ed-b581-480f-a9ff-0bc65390111b</Guid>
           <Name>主轴相位</Name>
           <ShowTitle>Name</ShowTitle>
@@ -1478,7 +1478,7 @@
           <ChannelRelatedGuid>00000000-0000-0000-0000-000000000000</ChannelRelatedGuid>
           <Comment />
           <DisplayColor>-657931</DisplayColor>
-          <Enabled>true</Enabled>
+          <Enabled>false</Enabled>
           <Guid>497fd2cb-9e41-4904-8a35-7c455e10dcaf</Guid>
           <Name>FeedFollowErrMm0</Name>
           <ShowTitle>Name</ShowTitle>
@@ -1679,7 +1679,7 @@
           <ChannelRelatedGuid>00000000-0000-0000-0000-000000000000</ChannelRelatedGuid>
           <Comment />
           <DisplayColor>-657931</DisplayColor>
-          <Enabled>true</Enabled>
+          <Enabled>false</Enabled>
           <Guid>9128d95d-b4dd-465d-aafa-c2b79925c970</Guid>
           <Name>6077 实际转矩(0.1%)</Name>
           <ShowTitle>Name</ShowTitle>
@@ -1880,7 +1880,7 @@
           <ChannelRelatedGuid>00000000-0000-0000-0000-000000000000</ChannelRelatedGuid>
           <Comment />
           <DisplayColor>-657931</DisplayColor>
-          <Enabled>true</Enabled>
+          <Enabled>false</Enabled>
           <Guid>45906a80-e2f7-4018-a5f1-f2b712054d74</Guid>
           <Name>Axis0IdealErr</Name>
           <ShowTitle>Name</ShowTitle>
@@ -2081,7 +2081,7 @@
           <ChannelRelatedGuid>00000000-0000-0000-0000-000000000000</ChannelRelatedGuid>
           <Comment />
           <DisplayColor>-657931</DisplayColor>
-          <Enabled>true</Enabled>
+          <Enabled>false</Enabled>
           <Guid>fed2799c-f4e4-4085-8b2d-e3bc1d1bf5f1</Guid>
           <Name>Following_error_actual_value</Name>
           <ShowTitle>Name</ShowTitle>
@@ -2282,7 +2282,7 @@
           <ChannelRelatedGuid>00000000-0000-0000-0000-000000000000</ChannelRelatedGuid>
           <Comment />
           <DisplayColor>-657931</DisplayColor>
-          <Enabled>true</Enabled>
+          <Enabled>false</Enabled>
           <Guid>a2dae67f-4ce1-4c48-9c58-ebac57151cc2</Guid>
           <Name>Velocity_offset</Name>
           <ShowTitle>Name</ShowTitle>
@@ -2483,7 +2483,7 @@
           <ChannelRelatedGuid>00000000-0000-0000-0000-000000000000</ChannelRelatedGuid>
           <Comment />
           <DisplayColor>-657931</DisplayColor>
-          <Enabled>true</Enabled>
+          <Enabled>false</Enabled>
           <Guid>5f69ebcf-71f4-46cc-8291-1bb03bda8749</Guid>
           <Name>Torque_offset</Name>
           <ShowTitle>Name</ShowTitle>
@@ -2542,10 +2542,10 @@
             <Channel AssemblyName="TwinCAT.Measurement.Scope.API.Model">
               <Comment />
               <DisplayColor>-9728477</DisplayColor>
-              <Enabled>true</Enabled>
-              <Guid>7c0414c0-8ed6-4be2-b84d-3d992ed427b1</Guid>
+              <Enabled>false</Enabled>
+              <Guid>7fd03677-d4b4-4841-9766-cbb3802f40b5</Guid>
               <Name>Torque_offset</Name>
-              <SortPriority>14</SortPriority>
+              <SortPriority>10</SortPriority>
               <SubMember>
                 <AcquisitionInterpreter AssemblyName="TwinCAT.Measurement.Scope.API.Model">
                   <AcquisitionGUID>82478242-6a90-46bf-a10a-4f669be7cf6c</AcquisitionGUID>
@@ -2553,8 +2553,159 @@
                   <BitMask>18446744073709551615</BitMask>
                   <Comment />
                   <DisplayColor>Black</DisplayColor>
-                  <Guid>58d8fcac-7b82-4f2c-a35f-700c3c624528</Guid>
+                  <Guid>91c4872e-bbea-4161-9878-7c664fe3c2cc</Guid>
                   <Name>Y: Torque_offset</Name>
+                  <Offset>0</Offset>
+                  <ResultingUnit>
+                    <Transformation>
+                      <BaseUnitValue>0</BaseUnitValue>
+                      <Name>None</Name>
+                      <ScaleFactor>1</ScaleFactor>
+                      <SourceUnitPrefix>none</SourceUnitPrefix>
+                      <SourceUnitString />
+                      <Symbol>1</Symbol>
+                      <TargetUnitString />
+                      <TargetUnitValue>0</TargetUnitValue>
+                    </Transformation>
+                    <Unit>
+                      <BaseUnitString />
+                      <BaseUnitValue>0</BaseUnitValue>
+                      <NameExtension />
+                      <Offset>0</Offset>
+                      <Prefix>none</Prefix>
+                      <ReturnText> (None) </ReturnText>
+                      <ScaleFactor>1</ScaleFactor>
+                      <Symbol></Symbol>
+                    </Unit>
+                    <UnitOffsetResult>0</UnitOffsetResult>
+                    <UnitScaleResult>1</UnitScaleResult>
+                    <UserUnit>
+                      <BaseName>UnitOfOne</BaseName>
+                      <BaseUnitString />
+                      <BaseUnitValue>0</BaseUnitValue>
+                      <Name>None</Name>
+                      <NameExtension />
+                      <Offset>0</Offset>
+                      <Prefix>none</Prefix>
+                      <ScaleFactor>1</ScaleFactor>
+                      <Symbol></Symbol>
+                      <UserPrefix>none</UserPrefix>
+                    </UserUnit>
+                  </ResultingUnit>
+                  <ScaleFactor>1</ScaleFactor>
+                  <ShortInfo />
+                  <SortPriority>2</SortPriority>
+                  <SubMember>
+                    <NameRelationInfo AssemblyName="TwinCAT.Measurement.Scope.API.Model">
+                      <Comment />
+                      <DetailLevel>
+                        <Int32>0</Int32>
+                      </DetailLevel>
+                      <DisplayColor>Black</DisplayColor>
+                      <Guid>d702493a-e06d-4880-980d-d36432b96e51</Guid>
+                      <Name>MeasurementMemberBase</Name>
+                      <SortPriority>100</SortPriority>
+                      <Title>MeasurementMemberBase</Title>
+                      <UsedNameType>Acquisition</UsedNameType>
+                    </NameRelationInfo>
+                  </SubMember>
+                  <Title>MeasurementMemberBase</Title>
+                  <Usage>Y</Usage>
+                </AcquisitionInterpreter>
+                <ChannelStyle AssemblyName="TwinCAT.Measurement.Scope.API.Model">
+                  <Comment />
+                  <DisplayColor>Black</DisplayColor>
+                  <Guid>4d0354f2-8cb8-407f-8013-1c9900e425ad</Guid>
+                  <Name>Channel Style (10)</Name>
+                  <SortPriority>100</SortPriority>
+                  <SubMember>
+                    <SeriesStyle AssemblyName="TwinCAT.Measurement.Scope.API.Model">
+                      <Antialias>true</Antialias>
+                      <Comment />
+                      <DisplayColor>-9728477</DisplayColor>
+                      <FillColor>845909539</FillColor>
+                      <FillMode>None</FillMode>
+                      <GradientConfig>Colors:-7077677,-16776961,-16711681,-16711936,-65536;Thresholds:0.25,0.5,0.75,1</GradientConfig>
+                      <Guid>8cc8dd67-efc0-4786-9d47-c10bf1c111e9</Guid>
+                      <LineWidth>2</LineWidth>
+                      <MarkColor>-9728477</MarkColor>
+                      <MarkSize>6</MarkSize>
+                      <MarkState>Auto</MarkState>
+                      <Name>Series Style (10)</Name>
+                      <SeriesType>Line</SeriesType>
+                      <ShowBars>false</ShowBars>
+                      <ShowMesh>true</ShowMesh>
+                      <ShowMeshGrid>false</ShowMeshGrid>
+                      <SortPriority>100</SortPriority>
+                      <Title>MeasurementMemberBase</Title>
+                    </SeriesStyle>
+                    <MinMaxStyle AssemblyName="TwinCAT.Measurement.Scope.API.Model">
+                      <Comment />
+                      <DisplayColor>Black</DisplayColor>
+                      <Guid>d4bf313c-0536-4970-93bf-e408a632f6c9</Guid>
+                      <Name>Min/Max Style (10)</Name>
+                      <ShowMax>false</ShowMax>
+                      <ShowMin>false</ShowMin>
+                      <SortPriority>100</SortPriority>
+                      <Title>MeasurementMemberBase</Title>
+                    </MinMaxStyle>
+                    <TimeShiftStyle AssemblyName="TwinCAT.Measurement.Scope.API.Model">
+                      <Comment />
+                      <DisplayColor>Black</DisplayColor>
+                      <Guid>53ec0c3b-3930-460e-b3c9-6404ac2b6627</Guid>
+                      <Name>MeasurementMemberBase (10)</Name>
+                      <SortPriority>100</SortPriority>
+                      <TimeShift>0</TimeShift>
+                      <Title>MeasurementMemberBase</Title>
+                    </TimeShiftStyle>
+                  </SubMember>
+                  <Title>MeasurementMemberBase</Title>
+                  <Visible>true</Visible>
+                </ChannelStyle>
+                <NameRelationInfo AssemblyName="TwinCAT.Measurement.Scope.API.Model">
+                  <Comment />
+                  <DetailLevel>
+                    <Int32>0</Int32>
+                  </DetailLevel>
+                  <DisplayColor>Black</DisplayColor>
+                  <Guid>da9dd57c-836c-45bc-9716-2a927a7c773d</Guid>
+                  <Name>MeasurementMemberBase</Name>
+                  <SortPriority>100</SortPriority>
+                  <Title>MeasurementMemberBase</Title>
+                  <UsedNameType>Acquisition</UsedNameType>
+                </NameRelationInfo>
+              </SubMember>
+              <Title>MeasurementMemberBase</Title>
+            </Channel>
+          </SubMember>
+          <Title>Axis Group</Title>
+        </AxisGroup>
+        <AxisGroup AssemblyName="TwinCAT.Measurement.Scope.API.Model">
+          <ChannelRelatedGuid>00000000-0000-0000-0000-000000000000</ChannelRelatedGuid>
+          <Comment />
+          <DisplayColor>-657931</DisplayColor>
+          <Enabled>false</Enabled>
+          <Guid>b5f1f1aa-b268-4f29-944b-4fc3e8f66094</Guid>
+          <Name>Axis Group</Name>
+          <ShowTitle>False</ShowTitle>
+          <SortPriority>21</SortPriority>
+          <SubMember>
+            <Channel AssemblyName="TwinCAT.Measurement.Scope.API.Model">
+              <Comment>位置环比例增益 1/s</Comment>
+              <DisplayColor>-16777088</DisplayColor>
+              <Enabled>true</Enabled>
+              <Guid>b7b4098a-fc99-4bf2-bdbe-4f97a0a99b6a</Guid>
+              <Name>PosLoopKp</Name>
+              <SortPriority>10</SortPriority>
+              <SubMember>
+                <AcquisitionInterpreter AssemblyName="TwinCAT.Measurement.Scope.API.Model">
+                  <AcquisitionGUID>1c89332b-b8b9-45f2-a445-59ef74762440</AcquisitionGUID>
+                  <ArrayIndex>2147483647</ArrayIndex>
+                  <BitMask>18446744073709551615</BitMask>
+                  <Comment>位置环比例增益 1/s</Comment>
+                  <DisplayColor>Black</DisplayColor>
+                  <Guid>6882f8f4-3d64-45f8-a915-d3d8ef51759e</Guid>
+                  <Name>Y: PosLoopKp</Name>
                   <Offset>0</Offset>
                   <ResultingUnit>
                     <Transformation>
@@ -2602,7 +2753,7 @@
                         <Int32>0</Int32>
                       </DetailLevel>
                       <DisplayColor>Black</DisplayColor>
-                      <Guid>e7f69970-5655-41cc-936c-44106176b0ff</Guid>
+                      <Guid>3b1a7b45-48ba-4abf-a3d3-b5f0d0946cb9</Guid>
                       <Name>MeasurementMemberBase</Name>
                       <SortPriority>100</SortPriority>
                       <Title>MeasurementMemberBase</Title>
@@ -2615,23 +2766,23 @@
                 <ChannelStyle AssemblyName="TwinCAT.Measurement.Scope.API.Model">
                   <Comment />
                   <DisplayColor>Black</DisplayColor>
-                  <Guid>c5fe148c-7190-44e9-abb3-89bec6d011d3</Guid>
-                  <Name>Channel Style (10)</Name>
+                  <Guid>236dadc6-d655-4592-ba76-68d6eafb5b0f</Guid>
+                  <Name>Channel Style (9)</Name>
                   <SortPriority>100</SortPriority>
                   <SubMember>
                     <SeriesStyle AssemblyName="TwinCAT.Measurement.Scope.API.Model">
                       <Antialias>true</Antialias>
                       <Comment />
-                      <DisplayColor>-9728477</DisplayColor>
-                      <FillColor>845909539</FillColor>
+                      <DisplayColor>-16777088</DisplayColor>
+                      <FillColor>838860928</FillColor>
                       <FillMode>None</FillMode>
                       <GradientConfig>Colors:-7077677,-16776961,-16711681,-16711936,-65536;Thresholds:0.25,0.5,0.75,1</GradientConfig>
-                      <Guid>f68b518a-d026-4fd8-ba67-f481c680ec0c</Guid>
+                      <Guid>3a16e517-dcd7-4965-8f59-00fee9bedb15</Guid>
                       <LineWidth>2</LineWidth>
-                      <MarkColor>-9728477</MarkColor>
+                      <MarkColor>-16777088</MarkColor>
                       <MarkSize>6</MarkSize>
                       <MarkState>Auto</MarkState>
-                      <Name>Series Style (10)</Name>
+                      <Name>Series Style (9)</Name>
                       <SeriesType>Line</SeriesType>
                       <ShowBars>false</ShowBars>
                       <ShowMesh>true</ShowMesh>
@@ -2642,8 +2793,8 @@
                     <MinMaxStyle AssemblyName="TwinCAT.Measurement.Scope.API.Model">
                       <Comment />
                       <DisplayColor>Black</DisplayColor>
-                      <Guid>20464801-446c-4379-952d-9cf2d3615ec7</Guid>
-                      <Name>Min/Max Style (10)</Name>
+                      <Guid>a5119fc9-02a6-4f27-b66d-b8998c4a3e89</Guid>
+                      <Name>Min/Max Style (9)</Name>
                       <ShowMax>false</ShowMax>
                       <ShowMin>false</ShowMin>
                       <SortPriority>100</SortPriority>
@@ -2652,8 +2803,8 @@
                     <TimeShiftStyle AssemblyName="TwinCAT.Measurement.Scope.API.Model">
                       <Comment />
                       <DisplayColor>Black</DisplayColor>
-                      <Guid>8377eb8e-abc1-4cd8-996c-1e7771ccb904</Guid>
-                      <Name>MeasurementMemberBase (10)</Name>
+                      <Guid>020603f7-4e9d-47b2-a67d-b25914dd0a41</Guid>
+                      <Name>MeasurementMemberBase (9)</Name>
                       <SortPriority>100</SortPriority>
                       <TimeShift>0</TimeShift>
                       <Title>MeasurementMemberBase</Title>
@@ -2668,7 +2819,7 @@
                     <Int32>0</Int32>
                   </DetailLevel>
                   <DisplayColor>Black</DisplayColor>
-                  <Guid>be812834-be12-4b73-a970-a71643aae320</Guid>
+                  <Guid>6533788e-05d1-4ce2-9149-a8db063a46d1</Guid>
                   <Name>MeasurementMemberBase</Name>
                   <SortPriority>100</SortPriority>
                   <Title>MeasurementMemberBase</Title>
@@ -2677,6 +2828,56 @@
               </SubMember>
               <Title>MeasurementMemberBase</Title>
             </Channel>
+            <RefGuid-TimeAxis>ae7e942b-8133-43ea-a7cf-abb15c9ca66d</RefGuid-TimeAxis>
+            <ValueAxis AssemblyName="TwinCAT.Measurement.Scope.API.Model">
+              <Comment />
+              <DisplayColor>Black</DisplayColor>
+              <Guid>275dede6-9dd3-445c-aa8e-d2ab857d2993</Guid>
+              <Inverted>false</Inverted>
+              <Logarithmic>false</Logarithmic>
+              <ManualMax>0.5</ManualMax>
+              <ManualMin>-0.5</ManualMin>
+              <Name>Value Axis (10)</Name>
+              <Orientation>Y</Orientation>
+              <ScalingMode>AutoGrowOnly</ScalingMode>
+              <SortPriority>100</SortPriority>
+              <SubMember>
+                <AxisStyle AssemblyName="TwinCAT.Measurement.Scope.API.Model">
+                  <ChannelRelatedGuid>00000000-0000-0000-0000-000000000000</ChannelRelatedGuid>
+                  <ColorMode>CustomColor</ColorMode>
+                  <Comment />
+                  <DisplayColor>-14803426</DisplayColor>
+                  <Grid>true</Grid>
+                  <GridColor>-14803426</GridColor>
+                  <GridDivisions>10</GridDivisions>
+                  <GridLineWidth>1</GridLineWidth>
+                  <Guid>b1c73e1a-bc49-4815-86e4-46e191c0bbf9</Guid>
+                  <LineWidth>1</LineWidth>
+                  <Name>Axis Style (11)</Name>
+                  <Precision>6</Precision>
+                  <ShowEnum>AllChannels</ShowEnum>
+                  <ShowName>False</ShowName>
+                  <ShowUnit>AllChannels</ShowUnit>
+                  <SortPriority>100</SortPriority>
+                  <StretchFactor>1</StretchFactor>
+                  <SubGrid>false</SubGrid>
+                  <SubGridDivisions>5</SubGridDivisions>
+                  <Title>MeasurementMemberBase</Title>
+                  <UseScientificNotation>true</UseScientificNotation>
+                  <Visible>true</Visible>
+                </AxisStyle>
+              </SubMember>
+              <Title>Value Axis</Title>
+            </ValueAxis>
+            <MarkerContainer AssemblyName="TwinCAT.Measurement.Scope.API.Model">
+              <Comment />
+              <DisplayColor>Black</DisplayColor>
+              <Guid>244bd788-4515-4441-8484-2c2f52fa4861</Guid>
+              <Name>Marker Container (12)</Name>
+              <SortPriority>100</SortPriority>
+              <SubMember />
+              <Title>MeasurementMemberBase</Title>
+            </MarkerContainer>
           </SubMember>
           <Title>Axis Group</Title>
         </AxisGroup>
@@ -3292,7 +3493,7 @@
           <Area>Local</Area>
           <ArrayLength>0</ArrayLength>
           <ArrayStartIndex>0</ArrayStartIndex>
-          <BaseSampleTime>1250</BaseSampleTime>
+          <BaseSampleTime>10000</BaseSampleTime>
           <ChannelStyleInformation />
           <Comment></Comment>
           <CompressionMode>Uncompressed</CompressionMode>
@@ -3387,7 +3588,7 @@
           <VariableSize>2</VariableSize>
         </AdsAcquisition>
         <AdsAcquisition AssemblyName="TwinCAT.Measurement.Scope.API.Model">
-          <AmsNetId>192.168.40.210.1.1</AmsNetId>
+          <AmsNetId>127.0.0.1.1.1</AmsNetId>
           <Area>Local</Area>
           <ArrayLength>0</ArrayLength>
           <ArrayStartIndex>0</ArrayStartIndex>
@@ -3490,7 +3691,7 @@
           <Area>Local</Area>
           <ArrayLength>0</ArrayLength>
           <ArrayStartIndex>0</ArrayStartIndex>
-          <BaseSampleTime>1250</BaseSampleTime>
+          <BaseSampleTime>10000</BaseSampleTime>
           <ChannelStyleInformation />
           <Comment></Comment>
           <CompressionMode>Uncompressed</CompressionMode>
@@ -3589,7 +3790,7 @@
           <Area>Local</Area>
           <ArrayLength>0</ArrayLength>
           <ArrayStartIndex>0</ArrayStartIndex>
-          <BaseSampleTime>1250</BaseSampleTime>
+          <BaseSampleTime>10000</BaseSampleTime>
           <ChannelStyleInformation />
           <Comment></Comment>
           <CompressionMode>Uncompressed</CompressionMode>
@@ -3688,7 +3889,7 @@
           <Area>Local</Area>
           <ArrayLength>0</ArrayLength>
           <ArrayStartIndex>0</ArrayStartIndex>
-          <BaseSampleTime>1250</BaseSampleTime>
+          <BaseSampleTime>10000</BaseSampleTime>
           <ChannelStyleInformation />
           <Comment>扰动幅值: 速度波形 [rpm], 位置波形 [指令单位], 送纸凸轮 [mm/s 绝对] (0=关闭), 负载扫描为回读 [% 负载额定]</Comment>
           <CompressionMode>Uncompressed</CompressionMode>
@@ -3787,7 +3988,7 @@
           <Area>Local</Area>
           <ArrayLength>0</ArrayLength>
           <ArrayStartIndex>0</ArrayStartIndex>
-          <BaseSampleTime>1250</BaseSampleTime>
+          <BaseSampleTime>10000</BaseSampleTime>
           <ChannelStyleInformation />
           <Comment>负载侧基准转矩指令</Comment>
           <CompressionMode>Uncompressed</CompressionMode>
@@ -3882,7 +4083,7 @@
           <VariableSize>4</VariableSize>
         </AdsAcquisition>
         <AdsAcquisition AssemblyName="TwinCAT.Measurement.Scope.API.Model">
-          <AmsNetId>192.168.40.210.1.1</AmsNetId>
+          <AmsNetId>127.0.0.1.1.1</AmsNetId>
           <Area>Local</Area>
           <ArrayLength>0</ArrayLength>
           <ArrayStartIndex>0</ArrayStartIndex>
@@ -3981,7 +4182,7 @@
           <VariableSize>4</VariableSize>
         </AdsAcquisition>
         <AdsAcquisition AssemblyName="TwinCAT.Measurement.Scope.API.Model">
-          <AmsNetId>192.168.40.210.1.1</AmsNetId>
+          <AmsNetId>127.0.0.1.1.1</AmsNetId>
           <Area>Local</Area>
           <ArrayLength>0</ArrayLength>
           <ArrayStartIndex>0</ArrayStartIndex>
@@ -4080,7 +4281,7 @@
           <VariableSize>8</VariableSize>
         </AdsAcquisition>
         <AdsAcquisition AssemblyName="TwinCAT.Measurement.Scope.API.Model">
-          <AmsNetId>192.168.40.210.1.1</AmsNetId>
+          <AmsNetId>127.0.0.1.1.1</AmsNetId>
           <Area>Local</Area>
           <ArrayLength>0</ArrayLength>
           <ArrayStartIndex>0</ArrayStartIndex>
@@ -4278,7 +4479,7 @@
           <VariableSize>2</VariableSize>
         </AdsAcquisition>
         <AdsAcquisition AssemblyName="TwinCAT.Measurement.Scope.API.Model">
-          <AmsNetId>192.168.40.210.1.1</AmsNetId>
+          <AmsNetId>127.0.0.1.1.1</AmsNetId>
           <Area>Local</Area>
           <ArrayLength>0</ArrayLength>
           <ArrayStartIndex>0</ArrayStartIndex>
@@ -4377,7 +4578,7 @@
           <VariableSize>4</VariableSize>
         </AdsAcquisition>
         <AdsAcquisition AssemblyName="TwinCAT.Measurement.Scope.API.Model">
-          <AmsNetId>192.168.40.210.1.1</AmsNetId>
+          <AmsNetId>127.0.0.1.1.1</AmsNetId>
           <Area>Local</Area>
           <ArrayLength>0</ArrayLength>
           <ArrayStartIndex>0</ArrayStartIndex>
@@ -4575,7 +4776,7 @@
           <VariableSize>4</VariableSize>
         </AdsAcquisition>
         <AdsAcquisition AssemblyName="TwinCAT.Measurement.Scope.API.Model">
-          <AmsNetId>192.168.40.210.1.1</AmsNetId>
+          <AmsNetId>127.0.0.1.1.1</AmsNetId>
           <Area>Local</Area>
           <ArrayLength>0</ArrayLength>
           <ArrayStartIndex>0</ArrayStartIndex>
@@ -4674,7 +4875,7 @@
           <VariableSize>8</VariableSize>
         </AdsAcquisition>
         <AdsAcquisition AssemblyName="TwinCAT.Measurement.Scope.API.Model">
-          <AmsNetId>192.168.40.210.1.1</AmsNetId>
+          <AmsNetId>127.0.0.1.1.1</AmsNetId>
           <Area>Local</Area>
           <ArrayLength>0</ArrayLength>
           <ArrayStartIndex>0</ArrayStartIndex>
@@ -4872,7 +5073,7 @@
           <VariableSize>8</VariableSize>
         </AdsAcquisition>
         <AdsAcquisition AssemblyName="TwinCAT.Measurement.Scope.API.Model">
-          <AmsNetId>192.168.40.210.1.1</AmsNetId>
+          <AmsNetId>127.0.0.1.1.1</AmsNetId>
           <Area>Local</Area>
           <ArrayLength>0</ArrayLength>
           <ArrayStartIndex>0</ArrayStartIndex>
@@ -4971,7 +5172,7 @@
           <VariableSize>1</VariableSize>
         </AdsAcquisition>
         <AdsAcquisition AssemblyName="TwinCAT.Measurement.Scope.API.Model">
-          <AmsNetId>192.168.40.210.1.1</AmsNetId>
+          <AmsNetId>127.0.0.1.1.1</AmsNetId>
           <Area>Local</Area>
           <ArrayLength>0</ArrayLength>
           <ArrayStartIndex>0</ArrayStartIndex>
@@ -5070,7 +5271,7 @@
           <VariableSize>4</VariableSize>
         </AdsAcquisition>
         <AdsAcquisition AssemblyName="TwinCAT.Measurement.Scope.API.Model">
-          <AmsNetId>192.168.40.210.1.1</AmsNetId>
+          <AmsNetId>127.0.0.1.1.1</AmsNetId>
           <Area>Local</Area>
           <ArrayLength>0</ArrayLength>
           <ArrayStartIndex>0</ArrayStartIndex>
@@ -5093,12 +5294,12 @@
           </DataAccess>
           <DataType>INT16</DataType>
           <DisplayColor>Black</DisplayColor>
-          <Enabled>true</Enabled>
+          <Enabled>false</Enabled>
           <FileHandle>0</FileHandle>
           <ForceOversampling>false</ForceOversampling>
           <Guid>82478242-6a90-46bf-a10a-4f669be7cf6c</Guid>
           <IndexGroup>16842768</IndexGroup>
-          <IndexOffset>2164261024</IndexOffset>
+          <IndexOffset>2164260889</IndexOffset>
           <IsEvent>false</IsEvent>
           <IsHistorical>false</IsHistorical>
           <IsTimeline>false</IsTimeline>
@@ -5159,7 +5360,7 @@
             </NameRelationInfo>
           </SubMember>
           <SymbolBased>true</SymbolBased>
-          <SymbolName>WASR_TC_Obj1 (WASR_TC).Outputs.Servo5.Torque_offset</SymbolName>
+          <SymbolName>WASR_TC_Obj1 (WASR_TC).Outputs.Servo0.Torque_offset</SymbolName>
           <TargetPort>350</TargetPort>
           <TimeOffset>0</TimeOffset>
           <Title>MeasurementMemberBase</Title>
@@ -5167,6 +5368,116 @@
           <UseTaskSampleTime>true</UseTaskSampleTime>
           <UTF8Encoding>false</UTF8Encoding>
           <VariableSize>2</VariableSize>
+        </AdsAcquisition>
+        <AdsAcquisition AssemblyName="TwinCAT.Measurement.Scope.API.Model">
+          <AmsNetId>127.0.0.1.1.1</AmsNetId>
+          <Area>None</Area>
+          <ArrayLength>0</ArrayLength>
+          <ArrayStartIndex>0</ArrayStartIndex>
+          <BaseSampleTime>10000</BaseSampleTime>
+          <ChannelStyleInformation />
+          <Comment>位置环比例增益 1/s</Comment>
+          <CompressionMode>Uncompressed</CompressionMode>
+          <ContextMask>0</ContextMask>
+          <DataAccess>
+            <DataAccessMode>
+              <Source>TwinCAT</Source>
+              <Protocoll>ADS</Protocoll>
+              <Format>TcBinary</Format>
+              <TimeContext>Present</TimeContext>
+              <TimeTangeInfo>
+                <StartTimeStamp>0</StartTimeStamp>
+                <EndTimeStamp>0</EndTimeStamp>
+              </TimeTangeInfo>
+            </DataAccessMode>
+          </DataAccess>
+          <DataType>REAL32</DataType>
+          <DisplayColor>Black</DisplayColor>
+          <Enabled>true</Enabled>
+          <FileHandle>0</FileHandle>
+          <ForceOversampling>false</ForceOversampling>
+          <Guid>1c89332b-b8b9-45f2-a445-59ef74762440</Guid>
+          <IndexGroup>16842768</IndexGroup>
+          <IndexOffset>2197815620</IndexOffset>
+          <IsEvent>false</IsEvent>
+          <IsHistorical>false</IsHistorical>
+          <IsTimeline>false</IsTimeline>
+          <Name>PosLoopKp</Name>
+          <Oversample>0</Oversample>
+          <RawUnit>
+            <Transformation>
+              <BaseUnitValue>0</BaseUnitValue>
+              <Name>None</Name>
+              <ScaleFactor>1</ScaleFactor>
+              <SourceUnitPrefix>none</SourceUnitPrefix>
+              <SourceUnitString></SourceUnitString>
+              <Symbol>1</Symbol>
+              <TargetUnitString></TargetUnitString>
+              <TargetUnitValue>0</TargetUnitValue>
+            </Transformation>
+            <Unit>
+              <BaseUnitString></BaseUnitString>
+              <BaseUnitValue>0</BaseUnitValue>
+              <NameExtension></NameExtension>
+              <Offset>0</Offset>
+              <Prefix>none</Prefix>
+              <ReturnText> (None) </ReturnText>
+              <ScaleFactor>1</ScaleFactor>
+              <Symbol></Symbol>
+            </Unit>
+            <UnitOffsetResult>0</UnitOffsetResult>
+            <UnitScaleResult>1</UnitScaleResult>
+            <UserUnit>
+              <BaseName>UnitOfOne</BaseName>
+              <BaseUnitString></BaseUnitString>
+              <BaseUnitValue>0</BaseUnitValue>
+              <Name>None</Name>
+              <NameExtension></NameExtension>
+              <Offset>0</Offset>
+              <Prefix>none</Prefix>
+              <ScaleFactor>1</ScaleFactor>
+              <Symbol></Symbol>
+              <UserPrefix>none</UserPrefix>
+            </UserUnit>
+          </RawUnit>
+          <SaveOption>IncludeDataInSVDX</SaveOption>
+          <ServerHandle>0</ServerHandle>
+          <SortPriority>10</SortPriority>
+          <SubAdsAcquisition />
+          <SubMember>
+            <EnumTypeData AssemblyName="TwinCAT.Measurement.Scope.API.Model">
+              <Comment />
+              <DisplayColor>Black</DisplayColor>
+              <EnumValueDict />
+              <Guid>8d9608bd-ebfb-4897-bdfb-3a8edc24b159</Guid>
+              <Name>REAL</Name>
+              <SortPriority>100</SortPriority>
+              <Title>MeasurementMemberBase</Title>
+              <TypeGuid>00000000-0000-0000-0000-000000000000</TypeGuid>
+              <TypeName />
+            </EnumTypeData>
+            <NameRelationInfo AssemblyName="TwinCAT.Measurement.Scope.API.Model">
+              <Comment />
+              <DetailLevel>
+                <Int32>0</Int32>
+              </DetailLevel>
+              <DisplayColor>Black</DisplayColor>
+              <Guid>c379bad2-a643-4388-a125-73bbebec33de</Guid>
+              <Name>MeasurementMemberBase</Name>
+              <SortPriority>100</SortPriority>
+              <Title>MeasurementMemberBase</Title>
+              <UsedNameType>DetailLevel</UsedNameType>
+            </NameRelationInfo>
+          </SubMember>
+          <SymbolBased>true</SymbolBased>
+          <SymbolName>WASR_TC_Obj1 (WASR_TC).Status.PosLoopKp</SymbolName>
+          <TargetPort>350</TargetPort>
+          <TimeOffset>0</TimeOffset>
+          <Title>MeasurementMemberBase</Title>
+          <UseLocalServer>true</UseLocalServer>
+          <UseTaskSampleTime>true</UseTaskSampleTime>
+          <UTF8Encoding>false</UTF8Encoding>
+          <VariableSize>4</VariableSize>
         </AdsAcquisition>
       </SubMember>
       <Title>MeasurementMemberBase</Title>
@@ -5210,138 +5521,6 @@
               <Name>MeasurementMemberBase (1)</Name>
               <RefGuid>00000000-0000-0000-0000-000000000000</RefGuid>
               <SortPriority>0</SortPriority>
-              <Title>MeasurementMemberBase</Title>
-              <Type>Channel</Type>
-              <Width>100</Width>
-            </MarkerTable_SingleContainer>
-            <MarkerTable_SingleContainer AssemblyName="TwinCAT.Measurement.ControlBaseModels.MarkerTable">
-              <Comment />
-              <DisplayColor>Black</DisplayColor>
-              <Guid>c4ddb423-8cae-4161-9788-7f04c9da0993</Guid>
-              <GuidUsedValue>1513c586-0305-4c42-8c91-4245af58b0e5</GuidUsedValue>
-              <Name>MeasurementMemberBase (15)</Name>
-              <RefGuid>00000000-0000-0000-0000-000000000000</RefGuid>
-              <SortPriority>22</SortPriority>
-              <Title>MeasurementMemberBase</Title>
-              <Type>Channel</Type>
-              <Width>100</Width>
-            </MarkerTable_SingleContainer>
-            <MarkerTable_SingleContainer AssemblyName="TwinCAT.Measurement.ControlBaseModels.MarkerTable">
-              <Comment />
-              <DisplayColor>Black</DisplayColor>
-              <Guid>f935f617-ef33-47b2-89f1-e69caf4bf669</Guid>
-              <GuidUsedValue>e1d1ff2a-21ed-439e-ad79-79b66f411487</GuidUsedValue>
-              <Name>MeasurementMemberBase (20)</Name>
-              <RefGuid>00000000-0000-0000-0000-000000000000</RefGuid>
-              <SortPriority>28</SortPriority>
-              <Title>MeasurementMemberBase</Title>
-              <Type>Channel</Type>
-              <Width>100</Width>
-            </MarkerTable_SingleContainer>
-            <MarkerTable_SingleContainer AssemblyName="TwinCAT.Measurement.ControlBaseModels.MarkerTable">
-              <Comment />
-              <DisplayColor>Black</DisplayColor>
-              <Guid>7264f116-465a-49f6-adf0-acde4a08fa30</Guid>
-              <GuidUsedValue>da5daade-ad06-4227-b730-010c6556faf6</GuidUsedValue>
-              <Name>MeasurementMemberBase (2)</Name>
-              <RefGuid>00000000-0000-0000-0000-000000000000</RefGuid>
-              <SortPriority>29</SortPriority>
-              <Title>MeasurementMemberBase</Title>
-              <Type>Channel</Type>
-              <Width>100</Width>
-            </MarkerTable_SingleContainer>
-            <MarkerTable_SingleContainer AssemblyName="TwinCAT.Measurement.ControlBaseModels.MarkerTable">
-              <Comment />
-              <DisplayColor>Black</DisplayColor>
-              <Guid>834610bb-8be4-4bf4-a61b-46e366b9b58a</Guid>
-              <GuidUsedValue>305302f5-6f03-4c56-92a7-6c443ffbade3</GuidUsedValue>
-              <Name>MeasurementMemberBase (3)</Name>
-              <RefGuid>00000000-0000-0000-0000-000000000000</RefGuid>
-              <SortPriority>30</SortPriority>
-              <Title>MeasurementMemberBase</Title>
-              <Type>Channel</Type>
-              <Width>100</Width>
-            </MarkerTable_SingleContainer>
-            <MarkerTable_SingleContainer AssemblyName="TwinCAT.Measurement.ControlBaseModels.MarkerTable">
-              <Comment />
-              <DisplayColor>Black</DisplayColor>
-              <Guid>81203c66-1e25-45b4-a96f-46cf7d85d2a6</Guid>
-              <GuidUsedValue>258443a8-8987-4272-86c1-dfea76684f06</GuidUsedValue>
-              <Name>MeasurementMemberBase (4)</Name>
-              <RefGuid>00000000-0000-0000-0000-000000000000</RefGuid>
-              <SortPriority>31</SortPriority>
-              <Title>MeasurementMemberBase</Title>
-              <Type>Channel</Type>
-              <Width>100</Width>
-            </MarkerTable_SingleContainer>
-            <MarkerTable_SingleContainer AssemblyName="TwinCAT.Measurement.ControlBaseModels.MarkerTable">
-              <Comment />
-              <DisplayColor>Black</DisplayColor>
-              <Guid>88e6b618-a26c-4dd6-8648-a5d1db68d2fc</Guid>
-              <GuidUsedValue>f6976f2c-97ab-4aac-9236-471b957b0304</GuidUsedValue>
-              <Name>MeasurementMemberBase (5)</Name>
-              <RefGuid>00000000-0000-0000-0000-000000000000</RefGuid>
-              <SortPriority>32</SortPriority>
-              <Title>MeasurementMemberBase</Title>
-              <Type>Channel</Type>
-              <Width>100</Width>
-            </MarkerTable_SingleContainer>
-            <MarkerTable_SingleContainer AssemblyName="TwinCAT.Measurement.ControlBaseModels.MarkerTable">
-              <Comment />
-              <DisplayColor>Black</DisplayColor>
-              <Guid>d2024d40-634a-4c10-a850-6f49efd191e4</Guid>
-              <GuidUsedValue>6450184d-2693-4e61-ab69-e8bd6d60f710</GuidUsedValue>
-              <Name>MeasurementMemberBase (6)</Name>
-              <RefGuid>00000000-0000-0000-0000-000000000000</RefGuid>
-              <SortPriority>35</SortPriority>
-              <Title>MeasurementMemberBase</Title>
-              <Type>Channel</Type>
-              <Width>100</Width>
-            </MarkerTable_SingleContainer>
-            <MarkerTable_SingleContainer AssemblyName="TwinCAT.Measurement.ControlBaseModels.MarkerTable">
-              <Comment />
-              <DisplayColor>Black</DisplayColor>
-              <Guid>b8ae9c5f-cac5-4703-baae-0d7e0559484e</Guid>
-              <GuidUsedValue>42ad2ceb-cce5-4a35-92ea-1e64100faed2</GuidUsedValue>
-              <Name>MeasurementMemberBase (7)</Name>
-              <RefGuid>00000000-0000-0000-0000-000000000000</RefGuid>
-              <SortPriority>36</SortPriority>
-              <Title>MeasurementMemberBase</Title>
-              <Type>Channel</Type>
-              <Width>100</Width>
-            </MarkerTable_SingleContainer>
-            <MarkerTable_SingleContainer AssemblyName="TwinCAT.Measurement.ControlBaseModels.MarkerTable">
-              <Comment />
-              <DisplayColor>Black</DisplayColor>
-              <Guid>398a5dfa-fcd7-4667-92aa-666688fbfdb8</Guid>
-              <GuidUsedValue>02fbec96-f56c-44ba-86b3-51c954088769</GuidUsedValue>
-              <Name>MeasurementMemberBase (9)</Name>
-              <RefGuid>00000000-0000-0000-0000-000000000000</RefGuid>
-              <SortPriority>38</SortPriority>
-              <Title>MeasurementMemberBase</Title>
-              <Type>Channel</Type>
-              <Width>100</Width>
-            </MarkerTable_SingleContainer>
-            <MarkerTable_SingleContainer AssemblyName="TwinCAT.Measurement.ControlBaseModels.MarkerTable">
-              <Comment />
-              <DisplayColor>Black</DisplayColor>
-              <Guid>a822701d-aca3-4196-a627-b7a8fd8e96d5</Guid>
-              <GuidUsedValue>eea13a69-bb9b-45d6-b8e2-651f0d1a5bc2</GuidUsedValue>
-              <Name>MeasurementMemberBase (8)</Name>
-              <RefGuid>00000000-0000-0000-0000-000000000000</RefGuid>
-              <SortPriority>41</SortPriority>
-              <Title>MeasurementMemberBase</Title>
-              <Type>Channel</Type>
-              <Width>100</Width>
-            </MarkerTable_SingleContainer>
-            <MarkerTable_SingleContainer AssemblyName="TwinCAT.Measurement.ControlBaseModels.MarkerTable">
-              <Comment />
-              <DisplayColor>Black</DisplayColor>
-              <Guid>f23a5dda-b35a-4cf6-b1c8-67ec3cff6c33</Guid>
-              <GuidUsedValue>7c0414c0-8ed6-4be2-b84d-3d992ed427b1</GuidUsedValue>
-              <Name>MeasurementMemberBase (11)</Name>
-              <RefGuid>00000000-0000-0000-0000-000000000000</RefGuid>
-              <SortPriority>43</SortPriority>
               <Title>MeasurementMemberBase</Title>
               <Type>Channel</Type>
               <Width>100</Width>

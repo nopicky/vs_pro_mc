@@ -483,15 +483,60 @@ typedef struct _WASR_TCStatus
 	// FeedIlcState（只读）：0=未使能 / 1=学习中 / 2=已收敛冻结。
 	// FeedIlcMaxCorrMm（只读）：表里最大修正量 mm（看学到的量级）。
 	// FeedIlcCycles（只读）：已学习圈数。
-	// DecelScale（2026-12-05，在线可调，需 bLiveTuning=1）：减速段 α 项折扣 0.3~1.0。
+	// DecelScale（2026-12-05，在线可调，需 bLiveTuning=1）：减速段 α 项折扣 0.05~1.5。
 	//   摩擦不对称：加速要 Jα+F、减速只要 Jα−F，同一增益加速调平后减速必过补。
-	//   1.0 = 不打折（老行为）；0.8 = 减速段 α 项给 8 折。只作用 Ka 项与 60B2 转矩前馈，
+	//   1.0 = 不打折（老行为）；0.8 = 减速段 α 项给 8 折；
+	//   >1.0 = 减速段加强（2026-12-08 放开，上限 1.5）—— 用于减速段偏差比
+	//   加速段更差的机台（CSV 位置环实测 +1.05 / −1.50mm）。只作用 Ka 项与 60B2 转矩前馈，
 	//   v 项不打折。扫参 1.0 / 0.85 / 0.7，看"减速段偏差均值≈0"且"停等回退最小"。
 	// ★ 字段顺序讲究：USINT(311) → REAL(312,4对齐) → REAL(316,4对齐)
 	//   → USHORT(320,2对齐) → USINT(322)，无中间空洞（12-01 的对齐坑教训）。
 	unsigned char  bFeedIlcEnable;
 	float          FeedIlcMaxCorrMm;
 	float          DecelScale;
+
+	// ---- PLC 位置环在线调参（2026-12-07，台架 CSV 速度模式验证）----
+	// 为什么放这里：DecelScale 之后偏移 = 320，是 4 的倍数，REAL 天然对齐。
+	//   本结构是 pack(1)，没有任何自动 padding —— REAL 落在非 4 对齐偏移会让
+	//   TwinCAT 把整个 Status 判成 corrupt（2026-12-01 踩过）。
+	//   ★ 新增字段只能加在 REAL 区，不要加在 USINT/USHORT 之后。
+	//
+	// 开关用 REAL 而不是 USINT 的原因：全部落在 REAL 区，不用在末尾再收一个
+	//   单字节字段（那样又要重新对齐）。XAE 里填 1.0 = 开，0.0 = 关。
+	//
+	// PosLoopEnable   : 0（默认）= 原 CSP 路径；>0 = CSV + PLC 位置环。
+	//                   ★ 只能在 Enable=0 且轴回 IDLE 时切换。
+	// PosLoopKp       : 位置环比例增益 [1/s]。
+	// PosLoopKff      : 速度前馈比例；1.0 = 前馈全给（前馈量已含 VelFfGain 和方向）。
+	// PosLoopFfSign   : 前馈方向 +1/-1；0 按 +1 处理（默认 0 安全）。
+	// PosLoopVmaxUnit : 速度指令限幅 [指令单位/s]；0 = **自动**按"工艺线速度上限×1.2"
+	//                   推导（23bit/17bit 差 64 倍，手填容易差一个量级）。
+	//                   填 > 0 用填的值。
+	// PosLoopDeadbandUnit : 保位死区 [指令单位]；0 = 无。
+	// 后四个只读：本拍输出 / 误差 / P 分量 / 前馈分量，调参看它们定位。
+	float PosLoopEnable;
+	float PosLoopKp;
+	float PosLoopKff;
+	float PosLoopFfSign;
+	float PosLoopVmaxUnit;
+	float PosLoopDeadbandUnit;
+	float PosLoopVelCmdUnit;
+	float PosLoopPosErrUnit;
+	float PosLoopPOutUnit;
+	float PosLoopFfOutUnit;
+
+	// MaxFollowErrStopMm : 二级跳闸阈值 [mm]（2026-12-08 从编译期常量提上来）。
+	//   原来固定在 FeedConfig.h（200），现场改不了 —— 调大 Kp 时误差稍大就停机，
+	//   看不到"到底是发散还是稳态误差"，只能靠猜。
+	//   语义（零配置优先）：
+	//     = 0 → **自动** = max(200, 一级 MaxFollowErrMm × 2)。一级调大时二级自动跟上，
+	//           不会出现"一级填了 300、二级还卡在 200 照样跳"的困惑。
+	//     > 0 → 用填的值（仍会夹到一级之上，填反了会回写纠正）。
+	//   ★ 它只是保护阈值，不改变控制行为。误差真涨到阈值说明系统已经跑偏，
+	//     调大只会让停机来得晚、飞车行程更长 —— 配合 PosLoopVmaxUnit 一起看。
+	//   ★ 必须大于一级阈值（MaxFollowErrMm），否则一级还没报警二级先停了。
+	float MaxFollowErrStopMm;
+
 	unsigned short FeedIlcCycles;
 	unsigned char  FeedIlcState;
 } WASR_TCStatus, *PWASR_TCStatus;

@@ -228,7 +228,10 @@ public:
                                     double fAccAxisMmS2, double fAccGainMs,
                                     double fDecelScale, double fAccRefMmS2) {
         double fAcc = fAccAxisMmS2;
-        if ((fAcc < 0.0) && (fDecelScale < 1.0) && (fAccRefMmS2 > 0.0)) {
+        // ★ 2026-12-08：判据从 "< 1.0" 改成 "≠ 1.0"，放开 >1 的"减速段加强"档。
+        //   原来写 <1.0 时，填 1.2 会静默不生效（既不加强也不打折），
+        //   现场只会觉得"参数改了没用"，极难查。1.0 仍等价老行为。
+        if ((fAcc < 0.0) && (fDecelScale != 1.0) && (fAccRefMmS2 > 0.0)) {
             double q = (-fAcc) / fAccRefMmS2;
             if (q > 1.0) { q = 1.0; }
             if (fDecelScale < 0.0) { fDecelScale = 0.0; }

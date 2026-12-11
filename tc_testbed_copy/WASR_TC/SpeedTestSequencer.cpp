@@ -382,8 +382,14 @@ void SpeedTestSequencer::Update(ExperimentType_T experiment,
     // 速度前馈每拍清零: 只有送纸凸轮 CAM_RUN 期间才重新填值。
     // 这一句是安全底线 —— 60B1h 是速度环前面的偏置, 残留任何非零值都会让电机自己转:
     // 停机/切实验/驱动掉使能/凸轮走完, 全靠这句保证前馈归零
+    // ★ 2026-12-09：转矩前馈 feedTorFf 一并清零。
+    //   原来只清 feedVelFf，feedTorFf 靠下面那个 if/else 每拍重写。正常路径没问题，
+    //   但任何"本拍没走到计算块"的情况（新增分支、提前 return、异常退出）都会
+    //   让 60B2 留着上一拍的力 —— 转矩通道没有位置环兜底，残留比速度残留更危险。
+    //   清零点在计算块之前，不影响正常赋值。
     for (int i = 0; i < SITE_AXIS_MAX; i++) {
         feedVelFf[i] = 0.0;
+        feedTorFf[i] = 0.0;
     }
 
     uint8_t rising = (prevEnable == 0 && extEnable != 0);

@@ -172,19 +172,41 @@ def main():
             ax.plot(f[good], yv[good], 'o', color=COLORS[k], ms=4)
             if (~good).any():
                 ax.plot(f[~good], yv[~good], 'o', mfc='white', color=COLORS[k], ms=5, mew=1.2)
-        # -3dB 点
-        below = np.where(20 * np.log10(g) <= -3)[0]
+        # -3dB 点（只在 R²>=0.95 的可靠点上找，避免标到谐振毛刺上）
+        rel = r2 >= 0.95
+        below = np.where(rel & (20 * np.log10(g) <= -3))[0]
         if len(below):
             i = below[0]
             ax1.annotate(f'{name} −3dB @{f[i]:.0f}Hz', (f[i], -3), fontsize=7,
-                         color=COLORS[k], xytext=(4, 4), textcoords='offset points')
+                         color=COLORS[k], xytext=(4, -10), textcoords='offset points')
+        # -45° / -90° 参考线交点（相位带宽）
+        for lim, txt in ((-45, '−45°'), (-90, '−90°')):
+            c = np.where(rel & (p <= lim))[0]
+            if len(c):
+                i = c[0]
+                ax2.annotate(f'{f[i]:.0f}Hz', (f[i], lim), fontsize=6.5, color=COLORS[k],
+                             xytext=(3, 3), textcoords='offset points')
+
+    # ---- 低频相位斜率 -> 等效延迟（最关键的定量结论）
+    taus = {}
+    for k, (col, name) in enumerate(AXES):
+        rr = [r for r in rows if name in r and r['f'] <= 20 and r[name][2] >= 0.95]
+        if len(rr) < 3:
+            continue
+        fr_ = np.array([r['f'] for r in rr])
+        ph_ = np.array([r[name][1] for r in rr])
+        A = np.column_stack([np.ones_like(fr_), fr_])
+        c, *_ = np.linalg.lstsq(A, ph_, rcond=None)
+        taus[name] = (-c[1] / 360.0 * 1e3, c[0])
 
     ax1.axhline(-3, ls='--', lw=1, color='#c00', alpha=.6)
     ax1.axhline(0, lw=.8, color='#999')
     ax2.axhline(0, lw=.8, color='#999')
+    ax2.axhline(-45, ls=':', lw=.9, color='#c00', alpha=.5)
+    ax2.axhline(-90, ls=':', lw=.9, color='#c00', alpha=.5)
     ax1.set_ylabel('幅值 [dB]'); ax2.set_ylabel('相位 [°]')
-    ax1.set_ylim(-6, 4)
-    ax2.set_ylim(-90, 20)
+    ax1.set_ylim(-8, 5)
+    ax2.set_ylim(-200, 20)
     ticks = [0.5, 1, 2, 5, 10, 20, 50, 100, 120]
     for ax in (ax1, ax2):
         ax.grid(alpha=.3, which='major')
@@ -194,6 +216,12 @@ def main():
         ax.xaxis.set_minor_formatter(NullFormatter())
         ax.set_xlim(0.45, 160)
     ax1.legend(loc='lower left', fontsize=8, ncol=4)
+    if taus:
+        txt = '低频相位斜率 ⇢ 等效延迟：\n' + '\n'.join(
+            f'  {n}: {t:.2f} ms' for n, (t, _) in taus.items())
+        ax2.text(0.52, 0.06, txt, transform=ax2.transAxes, fontsize=7.5,
+                 va='bottom', ha='left',
+                 bbox=dict(fc='white', ec='#bbb', alpha=.85, boxstyle='round,pad=0.35'))
     ax2.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f'{v:g}'))
     ax2.set_xlabel('频率 [Hz]')
     ax1.set_title(f'从轴速度 / 主轴速度 频率响应（单频拟合，驻留 {args.dwell:g}s，空心=R²<0.95）')

@@ -410,9 +410,9 @@
 		</System>
 		<Cpp>
 			<Project GUID="{049664A0-8452-41E5-A966-0529CE74E06E}" Name="WASR_TC" PrjFilePath="WASR_TC\WASR_TC.vcxproj" TmcFilePath="WASR_TC\WASR_TC.tmc">
-				<Instance Id="#x01010010" KeepUnrestoredLinks="2" AutoReloadTmc="true" ClassFactoryId="C++ Module Vendor|WASR_TC|0.0.0.8">
+				<Instance Id="#x01010010" KeepUnrestoredLinks="2" AutoReloadTmc="true" ClassFactoryId="C++ Module Vendor|WASR_TC|0.0.0.10">
 					<Name>WASR_TC_Obj1 (WASR_TC)</Name>
-					<TmcDesc GUID="{ACD873DF-2063-4B77-9A90-AF0ED06810F6}" ClassFactoryId="C++ Module Vendor|WASR_TC|0.0.0.8">
+					<TmcDesc GUID="{ACD873DF-2063-4B77-9A90-AF0ED06810F6}" ClassFactoryId="C++ Module Vendor|WASR_TC|0.0.0.10">
 						<Name>WASR_TC</Name>
 						<CLSID ClassFactory="WASR_TC">{ACD873DF-2063-4B77-9A90-AF0ED06810F6}</CLSID>
 						<Licenses>
@@ -695,7 +695,7 @@
 								<Name>Status</Name>
 								<Comment><![CDATA[状态]]></Comment>
 								<ContextId>1</ContextId>
-								<ByteSize>323</ByteSize>
+								<ByteSize>367</ByteSize>
 								<Symbol CreateSymbol="true">
 									<Name>Enable</Name>
 									<BitSize>8</BitSize>
@@ -1354,24 +1354,101 @@
 								</Symbol>
 								<Symbol CreateSymbol="true">
 									<Name>DecelScale</Name>
-									<Comment TxtId=""><![CDATA[减速段α项折扣 0.3~1.0(1=不打折), 需 bLiveTuning=1; 只作用Ka项与60B2, v项不打折]]></Comment>
+									<Comment TxtId=""><![CDATA[减速段α项折扣 0.05~1.5(1=不打折, >1=减速段加强), 需 bLiveTuning=1; 只作用Ka项与60B2, v项不打折]]></Comment>
 									<BitSize>32</BitSize>
 									<BaseType GUID="{18071995-0000-0000-0000-00000000000D}">REAL</BaseType>
 									<BitOffs>2528</BitOffs>
+								</Symbol>
+								<Symbol CreateSymbol="true">
+									<Name>PosLoopEnable</Name>
+									<Comment TxtId=""><![CDATA[PLC位置环开关 0=原CSP路径 >0=CSV+位置环(仅Enable=0时切)]]></Comment>
+									<BitSize>32</BitSize>
+									<BaseType GUID="{18071995-0000-0000-0000-00000000000D}">REAL</BaseType>
+									<BitOffs>2560</BitOffs>
+								</Symbol>
+								<Symbol CreateSymbol="true">
+									<Name>PosLoopKp</Name>
+									<Comment TxtId=""><![CDATA[位置环比例增益 1/s]]></Comment>
+									<BitSize>32</BitSize>
+									<BaseType GUID="{18071995-0000-0000-0000-00000000000D}">REAL</BaseType>
+									<BitOffs>2592</BitOffs>
+								</Symbol>
+								<Symbol CreateSymbol="true">
+									<Name>PosLoopKff</Name>
+									<Comment TxtId=""><![CDATA[速度前馈比例 1.0=全给(前馈已含VelFfGain和方向)]]></Comment>
+									<BitSize>32</BitSize>
+									<BaseType GUID="{18071995-0000-0000-0000-00000000000D}">REAL</BaseType>
+									<BitOffs>2624</BitOffs>
+								</Symbol>
+								<Symbol CreateSymbol="true">
+									<Name>PosLoopFfSign</Name>
+									<Comment TxtId=""><![CDATA[前馈方向 +1/-1, 0按+1处理]]></Comment>
+									<BitSize>32</BitSize>
+									<BaseType GUID="{18071995-0000-0000-0000-00000000000D}">REAL</BaseType>
+									<BitOffs>2656</BitOffs>
+								</Symbol>
+								<Symbol CreateSymbol="true">
+									<Name>PosLoopVmaxUnit</Name>
+									<Comment TxtId=""><![CDATA[速度指令限幅 指令单位/s, 0=自动按工艺线速度x1.2推导]]></Comment>
+									<BitSize>32</BitSize>
+									<BaseType GUID="{18071995-0000-0000-0000-00000000000D}">REAL</BaseType>
+									<BitOffs>2688</BitOffs>
+								</Symbol>
+								<Symbol CreateSymbol="true">
+									<Name>PosLoopDeadbandUnit</Name>
+									<Comment TxtId=""><![CDATA[保位死区 指令单位, 0=无]]></Comment>
+									<BitSize>32</BitSize>
+									<BaseType GUID="{18071995-0000-0000-0000-00000000000D}">REAL</BaseType>
+									<BitOffs>2720</BitOffs>
+								</Symbol>
+								<Symbol CreateSymbol="true">
+									<Name>PosLoopVelCmdUnit</Name>
+									<Comment TxtId=""><![CDATA[只读: 本拍速度指令 指令单位/s]]></Comment>
+									<BitSize>32</BitSize>
+									<BaseType GUID="{18071995-0000-0000-0000-00000000000D}">REAL</BaseType>
+									<BitOffs>2752</BitOffs>
+								</Symbol>
+								<Symbol CreateSymbol="true">
+									<Name>PosLoopPosErrUnit</Name>
+									<Comment TxtId=""><![CDATA[只读: 本拍位置误差 指令单位, 正=实际落后]]></Comment>
+									<BitSize>32</BitSize>
+									<BaseType GUID="{18071995-0000-0000-0000-00000000000D}">REAL</BaseType>
+									<BitOffs>2784</BitOffs>
+								</Symbol>
+								<Symbol CreateSymbol="true">
+									<Name>PosLoopPOutUnit</Name>
+									<Comment TxtId=""><![CDATA[只读: P分量 指令单位/s]]></Comment>
+									<BitSize>32</BitSize>
+									<BaseType GUID="{18071995-0000-0000-0000-00000000000D}">REAL</BaseType>
+									<BitOffs>2816</BitOffs>
+								</Symbol>
+								<Symbol CreateSymbol="true">
+									<Name>PosLoopFfOutUnit</Name>
+									<Comment TxtId=""><![CDATA[只读: 前馈分量 指令单位/s]]></Comment>
+									<BitSize>32</BitSize>
+									<BaseType GUID="{18071995-0000-0000-0000-00000000000D}">REAL</BaseType>
+									<BitOffs>2848</BitOffs>
+								</Symbol>
+								<Symbol CreateSymbol="true">
+									<Name>MaxFollowErrStopMm</Name>
+									<Comment TxtId=""><![CDATA[二级跳闸阈值 mm: 0=自动max(200,一级x2), >0用填的值]]></Comment>
+									<BitSize>32</BitSize>
+									<BaseType GUID="{18071995-0000-0000-0000-00000000000D}">REAL</BaseType>
+									<BitOffs>2880</BitOffs>
 								</Symbol>
 								<Symbol CreateSymbol="true">
 									<Name>FeedIlcCycles</Name>
 									<Comment TxtId=""><![CDATA[ILC已学习圈数, 只读]]></Comment>
 									<BitSize>16</BitSize>
 									<BaseType GUID="{18071995-0000-0000-0000-000000000005}">UINT</BaseType>
-									<BitOffs>2560</BitOffs>
+									<BitOffs>2912</BitOffs>
 								</Symbol>
 								<Symbol CreateSymbol="true">
 									<Name>FeedIlcState</Name>
 									<Comment TxtId=""><![CDATA[ILC状态 0=未使能 1=学习中 2=已收敛冻结, 只读]]></Comment>
 									<BitSize>8</BitSize>
 									<BaseType GUID="{18071995-0000-0000-0000-000000000002}">USINT</BaseType>
-									<BitOffs>2576</BitOffs>
+									<BitOffs>2928</BitOffs>
 								</Symbol>
 							</DataArea>
 						</DataAreas>

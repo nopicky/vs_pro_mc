@@ -1080,7 +1080,62 @@
           </Symbol>
           <Symbol CreateSymbol="true">
             <Name>DecelScale</Name>
-            <Comment TxtId=""><![CDATA[减速段α项折扣 0.3~1.0(1=不打折), 需 bLiveTuning=1; 只作用Ka项与60B2, v项不打折]]></Comment>
+            <Comment TxtId=""><![CDATA[减速段α项折扣 0.05~1.5(1=不打折, >1=减速段加强), 需 bLiveTuning=1; 只作用Ka项与60B2, v项不打折]]></Comment>
+            <BaseType GUID="{18071995-0000-0000-0000-00000000000d}">REAL</BaseType>
+          </Symbol>
+          <Symbol CreateSymbol="true">
+            <Name>PosLoopEnable</Name>
+            <Comment TxtId=""><![CDATA[PLC位置环开关 0=原CSP路径 >0=CSV+位置环(仅Enable=0时切)]]></Comment>
+            <BaseType GUID="{18071995-0000-0000-0000-00000000000d}">REAL</BaseType>
+          </Symbol>
+          <Symbol CreateSymbol="true">
+            <Name>PosLoopKp</Name>
+            <Comment TxtId=""><![CDATA[位置环比例增益 1/s]]></Comment>
+            <BaseType GUID="{18071995-0000-0000-0000-00000000000d}">REAL</BaseType>
+          </Symbol>
+          <Symbol CreateSymbol="true">
+            <Name>PosLoopKff</Name>
+            <Comment TxtId=""><![CDATA[速度前馈比例 1.0=全给(前馈已含VelFfGain和方向)]]></Comment>
+            <BaseType GUID="{18071995-0000-0000-0000-00000000000d}">REAL</BaseType>
+          </Symbol>
+          <Symbol CreateSymbol="true">
+            <Name>PosLoopFfSign</Name>
+            <Comment TxtId=""><![CDATA[前馈方向 +1/-1, 0按+1处理]]></Comment>
+            <BaseType GUID="{18071995-0000-0000-0000-00000000000d}">REAL</BaseType>
+          </Symbol>
+          <Symbol CreateSymbol="true">
+            <Name>PosLoopVmaxUnit</Name>
+            <Comment TxtId=""><![CDATA[速度指令限幅 指令单位/s, 0=自动按工艺线速度x1.2推导]]></Comment>
+            <BaseType GUID="{18071995-0000-0000-0000-00000000000d}">REAL</BaseType>
+          </Symbol>
+          <Symbol CreateSymbol="true">
+            <Name>PosLoopDeadbandUnit</Name>
+            <Comment TxtId=""><![CDATA[保位死区 指令单位, 0=无]]></Comment>
+            <BaseType GUID="{18071995-0000-0000-0000-00000000000d}">REAL</BaseType>
+          </Symbol>
+          <Symbol CreateSymbol="true">
+            <Name>PosLoopVelCmdUnit</Name>
+            <Comment TxtId=""><![CDATA[只读: 本拍速度指令 指令单位/s]]></Comment>
+            <BaseType GUID="{18071995-0000-0000-0000-00000000000d}">REAL</BaseType>
+          </Symbol>
+          <Symbol CreateSymbol="true">
+            <Name>PosLoopPosErrUnit</Name>
+            <Comment TxtId=""><![CDATA[只读: 本拍位置误差 指令单位, 正=实际落后]]></Comment>
+            <BaseType GUID="{18071995-0000-0000-0000-00000000000d}">REAL</BaseType>
+          </Symbol>
+          <Symbol CreateSymbol="true">
+            <Name>PosLoopPOutUnit</Name>
+            <Comment TxtId=""><![CDATA[只读: P分量 指令单位/s]]></Comment>
+            <BaseType GUID="{18071995-0000-0000-0000-00000000000d}">REAL</BaseType>
+          </Symbol>
+          <Symbol CreateSymbol="true">
+            <Name>PosLoopFfOutUnit</Name>
+            <Comment TxtId=""><![CDATA[只读: 前馈分量 指令单位/s]]></Comment>
+            <BaseType GUID="{18071995-0000-0000-0000-00000000000d}">REAL</BaseType>
+          </Symbol>
+          <Symbol CreateSymbol="true">
+            <Name>MaxFollowErrStopMm</Name>
+            <Comment TxtId=""><![CDATA[二级跳闸阈值 mm: 0=自动max(200,一级x2), >0用填的值]]></Comment>
             <BaseType GUID="{18071995-0000-0000-0000-00000000000d}">REAL</BaseType>
           </Symbol>
           <Symbol CreateSymbol="true">
@@ -1108,6 +1163,6 @@
   </Modules>
   <Library>
     <Name>WASR_TC</Name>
-    <Version>0.0.0.8</Version>
+    <Version>0.0.0.10</Version>
   </Library>
 </TcModuleClass>

@@ -11,6 +11,8 @@
 // 转矩限幅
 #include "WASR_ControlConfig.h"
 #include "FeedConfig.h"        // FEED_POS_WRAP_ENABLE / FeedPosWrapToLong（位置自然回绕）
+#include "FeedPosLoop.h"       // PLC 位置环（CSV 速度模式验证，纯算法、零工程依赖）
+#include "TestScriptConfig.h"  // 实验激励参数（位置环参数已改到 Status，见本文件顶部说明）
 
 // 任务周期 [ns] → 控制周期 [s], 下限 1us
 static float DtSecFromCycleNS(ULONG cycleNS)
@@ -20,6 +22,54 @@ static float DtSecFromCycleNS(ULONG cycleNS)
         dt = 1.0e-6f;
     }
     return dt;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+// 台架 PLC 位置环（CSV 速度模式）—— 算法见 FeedPosLoop.h，参数在 Status 里
+//
+// 为什么用文件级 static 而不是 CWASR_TC 的成员：
+//   加数据成员会改 TMC 布局（这次确实改了 Status，但那是加在已有结构里，
+//   不需要新增模块级指针）—— 位置环实例本身放 static，不动模块对象布局。
+//
+// 开关走 Status.PosLoopEnable（运行时，XAE 可改），不再是编译期宏：
+//   数据区下载后全 0 → 默认关闭 → 行为与原 CSP 路径完全一致。
+//   参数（Kp/Kff/限幅/死区）每拍从 Status 读，改完下一拍生效，不用重编译。
+///////////////////////////////////////////////////////////////////////////////
+static FeedPosLoop g_posLoop[SITE_AXIS_MAX];
+static bool        g_posLoopInit = false;
+
+// ---- 参考基准：直接用序列器给的 feedActPos0，本文件不再叠偏置 ------------
+// 2026-12-08 修：原来这里维护了一个 g_posLoopRefBias（= actUnit − refRaw），
+//   想吸收"使能瞬间两套基准的差"。但它和序列器重复了 —— 序列器在未使能时
+//   每拍就把 feedActPos0 贴到实际位置（SpeedTestSequencer.cpp:1136），
+//   refRaw 本来就等于 actUnit，误差天然为 0。
+// 后果（4 轴 VD5E 实测）：使能第一拍序列器还没刷新 feedActPos0（=0），
+//   bias 被算成"实际位置绝对值"8887944 unit（207mm）；之后 feedActPos0 跟随
+//   实际位置，误差恒等于这个 bias → 一使能就 207mm 假误差，Kp=100 直接给出
+//   8.9e8 unit/s 的假速度指令，并顶穿二级跳闸（FeedErrAlarm=2）。
+// 结论：bias 删掉，refUnit = refRaw 即可。序列器的冻结/解除冻结逻辑已自洽。
+
+// 只做结构初值；参数每拍从 Status 读（XAE 在线改，不用重编译）
+static void EnsurePosLoopInit()
+{
+	if (g_posLoopInit) {
+		return;
+	}
+	for (int i = 0; i < SITE_AXIS_MAX; i++) {
+		g_posLoop[i].SetDefaults();
+	}
+	g_posLoopInit = true;
+}
+
+// 把 Status 里的在线参数刷进位置环实例
+//   注意 ffSign 用 <0 判断：填 0（数据区默认值）按 +1 处理，不会因为忘填而反向
+static void ApplyPosLoopParams(FeedPosLoop& lp, const WASR_TCStatus& st)
+{
+	lp.kp           = (double)st.PosLoopKp;
+	lp.kff          = (double)st.PosLoopKff;
+	lp.ffSign       = (st.PosLoopFfSign < 0.0f) ? -1.0 : 1.0;
+	lp.vMaxUnit     = (double)st.PosLoopVmaxUnit;
+	lp.deadbandUnit = (double)st.PosLoopDeadbandUnit;
 }
 
 // 在线调参防呆（2026-12-04）：把 Status 里的手填值夹进 [fLo, fHi]，
@@ -346,7 +396,7 @@ CWASR_TC::CWASR_TC()
 
 	// 模块级默认值: 站点形态 + 实验类型
 	// (2026-11-27 机台档默认值: profile 4 = 4驱动轴+主轴编码器; 台架切别的再改)
-	m_Status.SiteProfile    = SITE_PROFILE_VD5E_MASTER;
+	m_Status.SiteProfile    = SITE_PROFILE_VD5E_ONLY;
 	ApplySiteProfile(m_Status.SiteProfile);
 	m_Status.ExperimentType = ExperimentType_FeedCamTest;
 	// 驱动侧默认 CSV(9)
@@ -356,9 +406,18 @@ CWASR_TC::CWASR_TC()
 	//   bAutoVelFfGain=1  → LMS 上电即学（种子: VelFfGain=0 → 用当前生效增益起步）
 	m_Status.AutoStopCycles  = 50;
 	m_Status.bAutoVelFfGain  = 1;
-	// 减速段 α 项折扣（2026-12-05）：给非零初值，避免 bLiveTuning=1 时数据区
-	// 初值 0 把减速段补偿悄悄关掉（0 = 减速段完全不补，现场会误判成"没效果"）
-	m_Status.DecelScale      = 0.8f;
+	// 减速段 α 项折扣（2026-12-08 默认 1.0 = 不打折）：给非零初值，避免
+	// bLiveTuning=1 时数据区初值 0 把减速段补偿悄悄关掉（0 = 完全不补，
+	// 现场会误判成"没效果"）。要按摩擦不对称打折时再往下调（0.85/0.7）。
+	m_Status.DecelScale      = 1.0f;
+	// 前馈增益回显对齐编译初值（2026-12-09）：
+	//   bLiveTuning=0 时 Status 不刷 g_cfgFeed，实际用的是 FeedSequencer.cpp 里的
+	//   编译初值（VelFfGain=1.0 / TorFfGain=0.7）。如果 Status 初值留 0，
+	//   现场看到 TorFfGain=0 会以为"转矩前馈是关的"，而实际在跑 0.7 —— 这种
+	//   "显示值和生效值不一致"最容易让人把正常现象当故障查。
+	//   这里只对齐回显，不改行为：bLiveTuning=0 时依然不覆盖 g_cfgFeed。
+	m_Status.VelFfGain       = 1.0f;
+	m_Status.TorFfGain       = 0.7f;
 	// bLiveTuning 上升沿检测初值
 	m_prevLiveTuning = 0;
 	// Sig* 初值在第一次 CycleUpdate 按 ExperimentType 写入
@@ -1294,12 +1353,12 @@ void CWASR_TC::ApplyExperimentDefaults(ExperimentType_T type)
 		// SigFreq / SigAmp = 虚拟主轴正弦扰动 频率 [Hz] / 幅值 [mm/s 绝对值];
 		//   默认 0 = 不加扰动; 只对虚拟主轴有效。
 		//   频点表见 DistSweepTable.h（换频率只改那个文件）。
-		// ★ 对标 FAE 的两个锚点（2026-11-30 确认）：
+		// ★ 默认不做扫频扰动（2026-12-08 用户要求）：SigAmp = 0 = 纯跑凸轮。
+		//   要加正弦扰动时按 FAE 的两个锚点填：
 		//     100 m/min + SigAmp = 500 mm/s   (= 30%)
 		//     260 m/min + SigAmp = 260 mm/s   (= 6%)
-		//   下面默认给第一档（100 / 500），切 260 时把这两个数一起改。
 		freq = 0.0f;
-		amp  = 500.0f;
+		amp  = 0.0f;
 		off  = 100.0f;
 		break;
 
@@ -1571,7 +1630,12 @@ HRESULT CWASR_TC::CycleUpdate(ITcTask* ipTask, ITcUnknown* ipCaller, ULONG_PTR c
 		// 减速段 α 项折扣（2026-12-05）：只作用 Ka 项与 60B2，v 项不打折。
 		// 下限取 0.05 而不是 0：0 等于"减速段完全不补"，物理上不合理（会欠补冲不够），
 		// 现场真要关就直接填 1.0（等价老行为），别用 0 制造歧义。
-		g_cfgFeed.fDecelScale = ClampParamToField(&m_Status.DecelScale, 0.05f, 1.0f);
+		// 上限 1.0 → 1.5（2026-12-08）：>1 是"减速段加强"档。
+		//   来由：CSV 位置环实测加速段 +1.05mm / 减速段 −1.50mm，减速段明显更差
+		//   （摩擦帮着减速 + 制动能力不足），Ka 按几何加速度算不到这块，只能整体放大。
+		//   注意两处消费点已同步放开判据（VelFfAdapt / TorFfAdapt 原来写 <1.0，
+		//   填 >1 会静默不生效），见各自注释。
+		g_cfgFeed.fDecelScale = ClampParamToField(&m_Status.DecelScale, 0.05f, 1.5f);
 		// 惯量比不在这里处理了（2026-11-26 起）：下方"SDO 自动读回 + 手填覆盖"块
 		// 统一负责，不再要求 bLiveTuning；手填 InertiaRatioN > 0 时无条件覆盖。
 	}
@@ -1586,6 +1650,29 @@ HRESULT CWASR_TC::CycleUpdate(ITcTask* ipTask, ITcUnknown* ipCaller, ULONG_PTR c
 	//   就把这里写大（比如 500），让它永远到不了，而不是写 0。
 	if (m_Status.MaxFollowErrMm > 0.0f) {
 		g_cfgFeed.fMaxFollowErrMm = (double)m_Status.MaxFollowErrMm;
+	}
+
+	// ---- 二级跳闸阈值：Status.MaxFollowErrStopMm > 0 时**无条件**覆盖（2026-12-08）----
+	// 原来固定在 FeedConfig.h（200），现场改不了：调大 Kp 时误差稍大就停机，
+	//   看不到"是发散还是稳态误差"，只能靠猜。
+	// 语义（2026-12-08 调整成"零配置"）：
+	//   > 0 → 用填的值（仍夹到一级之上，填反了回写 Status）
+	//   = 0 → **自动** = max(200, 一级 × 2)。一级调大时二级自动跟上，
+	//         不会出现"一级填了 300、二级还卡在 200 照样跳"的困惑。
+	// ★ 二级必须 > 一级，否则一级还没报警二级先停了。
+	// ★ 它只是保护阈值，不改控制行为。误差真涨到阈值说明系统已经跑偏，
+	//   调大只会让停机来得晚、飞车行程更长 —— 必须配合 PosLoopVmaxUnit 一起看。
+	if (m_Status.MaxFollowErrStopMm > 0.0f) {
+		double fStopMm = (double)m_Status.MaxFollowErrStopMm;
+		if (fStopMm < g_cfgFeed.fMaxFollowErrMm) {
+			fStopMm = g_cfgFeed.fMaxFollowErrMm;
+			m_Status.MaxFollowErrStopMm = (float)fStopMm;
+		}
+		g_cfgFeed.fMaxFollowErrStopMm = fStopMm;
+	} else {
+		// 零配置默认：跟着一级走，且不低于历史默认 200
+		const double fAuto = g_cfgFeed.fMaxFollowErrMm * 2.0;
+		g_cfgFeed.fMaxFollowErrStopMm = (fAuto > 200.0) ? fAuto : 200.0;
 	}
 
 	// ---- 自动停圈数（2026-11-25，**不挂在 bLiveTuning 下**）----
@@ -2031,7 +2118,10 @@ HRESULT CWASR_TC::CycleUpdate(ITcTask* ipTask, ITcUnknown* ipCaller, ULONG_PTR c
 	}
 
 	// 驱动侧运行模式 (输出): 8 = CSP, 9 = CSV, 10 = CST
-	m_Status.Driver_Modes_of_operation = (char)DriveModeCode(m_testSeq.driveMode);
+	// 位置环模式下实际是 CSV，回显要跟着改，否则 Trace 上看不出模式已切
+	m_Status.Driver_Modes_of_operation = (char)((m_Status.PosLoopEnable > 0.0f)
+		? DriveModeCode((uint8_t)SpeedTestSequencer::DRIVE_CSV)
+		: DriveModeCode(m_testSeq.driveMode));
 
 	// CiA402 状态机 (12 个槽位逐个推进)
 	CiA402_Update();
@@ -2160,7 +2250,16 @@ void CWASR_TC::DriveOutput_Run(ServoIO* pServo, int nAxis, float fSpdCmd, bool b
 	}
 	int nSlot = SlotOfServo(m_apServo, pServo);
 
-	if (m_testSeq.driveMode == SpeedTestSequencer::DRIVE_CSP) {
+	// 运行时开关（XAE 里改 Status.PosLoopEnable，下一拍生效，不用重编译）
+	// ★ 0↔1 切换仍要求 Enable=0：它变的是 6060h 模式，运行中切 = 指令跳变
+	const bool bPosLoop = (m_Status.PosLoopEnable > 0.0f);
+	const int effMode = bPosLoop
+		? (int)SpeedTestSequencer::DRIVE_CSV
+		: (int)m_testSeq.driveMode;
+	// 本拍实际下发的速度指令 [指令单位/s]（只有 CSV 分支会赋值，其余保持 0）
+	double velUnit = 0.0;
+
+	if (effMode == (int)SpeedTestSequencer::DRIVE_CSP) {
 		// CSP: 只写目标位置, 速度/转矩清 0
 		// 目标位置一直就是序列器给的值, 不管驱动器是否已使能:
 		// 未使能时 607Ah 不动作, 但波形上不会出现"先跟实际位置、使能后再跳到原点"
@@ -2187,7 +2286,7 @@ void CWASR_TC::DriveOutput_Run(ServoIO* pServo, int nAxis, float fSpdCmd, bool b
 		if (fTorFf < -32768.0) { fTorFf = -32768.0; }
 		pServo->Outputs->Torque_offset = (SHORT)fTorFf;
 		pServo->Status.TorCmd_PcSend     = 0.0f;
-	} else if (m_testSeq.driveMode == SpeedTestSequencer::DRIVE_CST) {
+	} else if (effMode == (int)SpeedTestSequencer::DRIVE_CST) {
 		// CST: 速度指令清 0, 转矩来自上位机速度环 (转矩扫频是单轴实验, 只轴0给)
 		float torCmd = (bOpEnabled && (nAxis == 0)) ? m_testSeq.torCmdOut : 0.0f;
 		if (torCmd >  (float)WASR_TC_TORLIM) torCmd =  (float)WASR_TC_TORLIM;
@@ -2200,17 +2299,99 @@ void CWASR_TC::DriveOutput_Run(ServoIO* pServo, int nAxis, float fSpdCmd, bool b
 		pServo->Outputs->Torque_offset   = 0;   // 同上: 60B2 残留会一直往转矩环加偏置
 		pServo->Status.TorCmd_PcSend     = (float)torOut;
 	} else {
-		// CSV: 伺服自带速度环, 转矩指令清 0; 只有轴0 跟速度曲线, 其余轴给 0
-		float fCmd = (nAxis == 0) ? fSpdCmd : 0.0f;
-		pServo->Outputs->Target_velocity = (LONG)(fCmd / m_speedScaleServo[nSlot]);
+		// CSV: 伺服自带速度环。位置环打开时速度指令由 FeedPosLoop 算，
+		//      关闭时保持原逻辑（只有轴0 跟速度曲线，其余轴给 0）
+		if (bPosLoop && (nAxis >= 0) && (nAxis < SITE_AXIS_MAX)) {
+			EnsurePosLoopInit();
+			FeedPosLoop& lp = g_posLoop[nAxis];
+
+			// 每拍从 Status 刷参数：XAE 里改完下一拍就生效，不用重编译
+			ApplyPosLoopParams(lp, m_Status);
+
+			// Vmax 零配置推导（2026-12-08）：PosLoopVmaxUnit = 0 时自动按
+			//   "工艺线速度上限 × 1.2" 折算成指令单位/s。
+			//   为什么必须自动：这个数是"指令单位/s"，23bit（42941/mm）和 17bit
+			//   （671/mm）差 64 倍，现场抄错一个量级，要么把正常指令削成零
+			//   （表现为"电机不动"），要么等于没保护（表现为"冲出去才停"）。
+			//   乘 1.2：同步段从轴速度 ≈ 主轴速度，留 20% 给加速段和误差修正；
+			//   再多就失去"防飞车"的意义。填 > 0 时仍用填的值。
+			if ((lp.vMaxUnit <= 0.0) && (m_testSeq.feedMmToUnit[nAxis] > 0.0)) {
+				lp.vMaxUnit = (double)g_cfgFeed.fMaxLineSpeedMMin
+				            * 1.2 * 1000.0 / 60.0 * m_testSeq.feedMmToUnit[nAxis];
+			}
+
+			// 参考位置（未对齐前的原始值）：与 CSP 下发的 607Ah 同源
+			//   = 原点 + 凸轮位移(mm) × 换算
+			//   不用 posCmdOut：它在非 CSP 分支不一定每拍刷新
+			const double refRaw = m_testSeq.feedActPos0[nAxis]
+			                    + m_testSeq.feedCmdMm[nAxis] * m_testSeq.feedMmToUnit[nAxis];
+			// 实际位置：必须是 unwrap 后的单调 double（不能用 6064 原始 int32，
+			//   跨 2^31 相减会得到 ±4e9 的假误差 → 飞车）
+			const double actUnit = m_afActPosUnits[nAxis];
+
+			// 参考位置直接用 refRaw：序列器未使能时每拍把 feedActPos0 贴到实际位置，
+			// 所以 refRaw 已等于 actUnit，这里不再叠任何偏置（见文件头 2026-12-08 说明）
+			const double refUnit = refRaw;
+			// 速度前馈：指令单位/s，已含增益和机械方向（feedFfDir）
+			const double ffUnit  = m_testSeq.feedVelFf[nAxis];
+
+			// 未使能时 Step 内部会清零并复位状态，所以这里不用再判 bOpEnabled
+			lp.Step(m_dtSec, bOpEnabled, refUnit, actUnit, ffUnit);
+			velUnit = lp.velCmdUnit;
+
+			// 回写诊断（只读字段）：调参时看 P 分量和前馈分量，能分清"P 给多了"
+			// 还是"前馈不够"，不用猜
+			m_Status.PosLoopVelCmdUnit = (float)lp.velCmdUnit;
+			m_Status.PosLoopPosErrUnit = (float)lp.posErrUnit;
+			m_Status.PosLoopPOutUnit   = (float)lp.pOutUnit;
+			m_Status.PosLoopFfOutUnit  = (float)lp.ffOutUnit;
+		} else {
+			velUnit = (nAxis == 0) ? (double)(fSpdCmd / m_speedScaleServo[nSlot]) : 0.0;
+		}
+
+		pServo->Outputs->Target_velocity = (LONG)velUnit;
 		pServo->Outputs->Target_torque   = 0;
-		pServo->Outputs->Velocity_offset = 0;   // 前馈只在 CSP 用, 换模式必须清掉
-		pServo->Outputs->Torque_offset   = 0;   // 同上
-		pServo->Status.TorCmd_PcSend     = 0.0f;
+		pServo->Outputs->Velocity_offset = 0;   // 前馈已并入 60FF，60B1 必须清 0（否则双份）
+
+		// ---- 60B2 转矩前馈（2026-12-08 在 CSV 下接回）----
+		// 为什么 CSP 那套能直接沿用：CiA402 里 60B2 的位置是"速度环输出之后、
+		//   转矩环之前"，这个插入点由协议规定，跟 6060h 选 CSP 还是 CSV 无关。
+		//   所以 SpeedTestSequencer 里按 J_total×α 算好的 feedTorFf 可以原样下发，
+		//   不需要为 CSV 另写一套算法。
+		// 开关：只看 g_cfgFeed.fTorFfGain（0 = 关闭），与 CSP 分支完全一致。
+		//   ★ 2026-12-08 修正：原来这里额外要求 bLiveTuning != 0，造成
+		//     "XAE 里把 TorFfGain 填 1，波形却一条平线" —— 因为 bLiveTuning=0 时
+		//     Status 根本没刷进 g_cfgFeed，而且这个条件直接把输出掐成 0。
+		//     两个地方管同一件事，只要漏一个就静默失效，现场完全看不出来。
+		//   bLiveTuning 的职责只有一个：把 Status 刷进 g_cfgFeed（见上面那段）。
+		//   刷完 g_cfgFeed.fTorFfGain 就是唯一真相，这里再判一次纯属多余。
+		//   → 现在：bLiveTuning=1 用 Status.TorFfGain；=0 用编译初值 0.7（和 CSP 一致）。
+		//     要关就把 TorFfGain 填 0（需 bLiveTuning=1），或改 FeedSequencer.cpp 初值。
+		// ★ 与 Ka 项（VelFfAccGainMs）补的是同一个 J·α：两个都开大 = 双重补偿。
+		//   调 Ka 时把 TorFfGain 降下来，反之亦然。判据是加减速段的误差峰值
+		//   是否同时变小；如果加速段变好、减速段变差，就是补过头了。
+		// ★ 序列器内部已按 feedTorFfLim（= WASR_TC_TORFF_LIM 1000 = 100% 额定）
+		//   夹过一次，这里再夹一次只为防 (SHORT) 溢出（溢出是回绕，会变反号）。
+		{
+			double fTorFf = 0.0;
+			if ((g_cfgFeed.fTorFfGain > 0.0) &&
+			    (nAxis >= 0) && (nAxis < SITE_AXIS_MAX)) {
+				fTorFf = m_testSeq.feedTorFf[nAxis];
+			}
+			if (fTorFf >  32767.0) { fTorFf =  32767.0; }
+			if (fTorFf < -32768.0) { fTorFf = -32768.0; }
+			pServo->Outputs->Torque_offset = (SHORT)fTorFf;
+		}
+		pServo->Status.TorCmd_PcSend = 0.0f;
 	}
 
 	// 速度指令回读 (Manual 时上位机写入, 其余实验由序列器给)
-	pServo->Status.SpdCmd = (nAxis == 0) ? fSpdCmd : 0.0f;
+	// 位置环模式下 4 轴都有输出，全部换算回 rpm 显示 —— 否则 Trace 会误以为没输出
+	if (bPosLoop) {
+		pServo->Status.SpdCmd = (float)(velUnit * (double)m_speedScaleServo[nSlot]);
+	} else {
+		pServo->Status.SpdCmd = (nAxis == 0) ? fSpdCmd : 0.0f;
+	}
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -2285,7 +2466,12 @@ void CWASR_TC::CiA402_Update()
 	bool rising = (m_prevEnable == 0 && m_Status.Enable != 0);
 	m_prevEnable = m_Status.Enable;
 
-	SHORT modeDrive = DriveModeCode(m_testSeq.driveMode);
+	// PLC 位置环模式：强制 CSV（必须与 DriveOutput_Run 里的 effMode 一致，
+	// 否则 6060h=8 而输出走 60FF，驱动器会忽略速度指令）
+	const bool bPosLoop = (m_Status.PosLoopEnable > 0.0f);
+	SHORT modeDrive = bPosLoop
+		? DriveModeCode((uint8_t)SpeedTestSequencer::DRIVE_CSV)
+		: DriveModeCode(m_testSeq.driveMode);
 
 	// 本实验用到的驱动轴数: 送纸凸轮按站点表 (1..4), 其余实验只用轴0
 	int nActiveAxes = 1;
@@ -2306,7 +2492,10 @@ void CWASR_TC::CiA402_Update()
 		int nSlot = SlotOfServo(m_apServo, pServo);
 		bool bEnable = (m_Status.Enable != 0) && (a < nActiveAxes);
 		// 轴0 跟实验模式, 轴1..3 只跑凸轮 = 固定 CSP
-		SHORT mode = (a == 0) ? modeDrive : DriveModeCode(SpeedTestSequencer::DRIVE_CSP);
+		// 位置环模式下 4 根轴都要 CSV（否则轴1..3 的位置环输出没人接）
+		SHORT mode = bPosLoop
+			? modeDrive
+			: ((a == 0) ? modeDrive : DriveModeCode(SpeedTestSequencer::DRIVE_CSP));
 		m_abOpDrive[a] = CiA402_Step(pServo, bEnable, rising, m_aucCia402Step[nSlot], mode);
 	}
 
